@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { createClient } from "@supabase/supabase-js";
+import { createPortal } from "react-dom";
 import logoKlein from "./logo-klein.png";
 import logoM1 from "./logo-m1.png";
 import logoM2 from "./logo-m2.png";
@@ -17,7 +18,7 @@ import {
   Settings, Bell, ChevronRight, Check, X, HelpCircle, Cake,
   Trophy, AlertTriangle, Vote, GraduationCap, Menu, LogOut, ShieldCheck, Award,
   UserPlus, KeyRound, Eye, EyeOff, Plus, Pencil, Trash2, CalendarPlus, Send, ArrowLeft, Shield, Sparkles,
-  CalendarClock, Clock, Newspaper, Lock, Unlock, Mail, FileText, TrendingUp, ChevronDown, Thermometer, Loader2
+  CalendarClock, Clock, Newspaper, Lock, Unlock, Mail, FileText, TrendingUp, ChevronDown, Thermometer, Loader2, Printer
 } from "lucide-react";
 
 /* ------------------------------------------------------------------
@@ -117,35 +118,105 @@ function istSatzGueltig(satz) {
   return Math.max(a, b) >= 11 && Math.abs(a - b) >= 2;
 }
 
-// Vereinfachtes Schweizer System: nach Punkten sortieren, dann von oben nach unten
-// den nächsten noch nicht gespielten Gegner zuweisen. Bei ungerader Anzahl: Freilos
-// an den zuletzt platzierten Teilnehmer ohne bisheriges Freilos.
-function schweizerPaarung(teilnehmerMitStats, bereitsGespielt, bereitsFreilos) {
-  const sortiert = [...teilnehmerMitStats].sort(
-    (a, b) => b.siege - a.siege || b.buchholz - a.buchholz || Math.random() - 0.5
-  );
+// Rangfolge im Vereinsturnier: erst die Spielgewinne, bei Gleichstand zählen die Sätze, danach die Punkte (Bälle)
+function vergleichRang(x, y) {
+  return y.siege - x.siege ||
+    (y.saetzeFuer - y.saetzeGegen) - (x.saetzeFuer - x.saetzeGegen) ||
+    (y.ballFuer - y.ballGegen) - (x.ballFuer - x.ballGegen);
+}
 
-  let freilos = null;
-  const uebrig = [...sortiert];
-  if (uebrig.length % 2 === 1) {
-    for (let i = uebrig.length - 1; i >= 0; i--) {
-      if (!bereitsFreilos.has(uebrig[i].id)) {
-        freilos = uebrig.splice(i, 1)[0];
-        break;
-      }
+function zufaelligMischen(liste) {
+  const kopie = [...liste];
+  for (let i = kopie.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [kopie[i], kopie[j]] = [kopie[j], kopie[i]];
+  }
+  return kopie;
+}
+
+// Wer in Siegen, Sätzen und Punkten exakt gleichauf liegt, wird untereinander ausgelost
+function gleichstandMischen(rangliste) {
+  const ergebnis = [];
+  let gruppe = [];
+  rangliste.forEach((s, i) => {
+    if (i > 0 && vergleichRang(rangliste[i - 1], s) !== 0) {
+      ergebnis.push(...zufaelligMischen(gruppe));
+      gruppe = [];
     }
-    if (!freilos) freilos = uebrig.pop();
+    gruppe.push(s);
+  });
+  ergebnis.push(...zufaelligMischen(gruppe));
+  return ergebnis;
+}
+
+// Sucht eine Paarung von oben nach unten, in der niemand gegen einen bereits gespielten Gegner antritt.
+// Platz 1 spielt gegen den nächsten Platz, gegen den er noch nicht gespielt hat, dann kommt der nächste ungepaarte
+// Platz dran. Geht das am Ende nicht auf, wird weiter oben umgestellt (Zurückgehen), statt eine Wiederholung zu setzen.
+function paarungOhneWiederholung(reihe, bereitsGespielt) {
+  let schritte = 0;
+  const schluessel = (a, b) => [a.id, b.id].sort().join("|");
+  function suche(rest) {
+    if (rest.length === 0) return [];
+    if (++schritte > 200000) return null;
+    const [erster, ...uebrig] = rest;
+    for (let i = 0; i < uebrig.length; i++) {
+      if (bereitsGespielt.has(schluessel(erster, uebrig[i]))) continue;
+      const ergebnis = suche(uebrig.filter((_, j) => j !== i));
+      if (ergebnis) return [[erster, uebrig[i]], ...ergebnis];
+    }
+    return null;
+  }
+  return suche(reihe);
+}
+
+// Notlösung, wenn es keine Paarung ohne Wiederholung mehr gibt: von oben nach unten, Wiederholung nur wo nötig
+function paarungMitWiederholung(reihe, bereitsGespielt) {
+  const rest = [...reihe];
+  const paarungen = [];
+  while (rest.length > 1) {
+    const erster = rest.shift();
+    let idx = rest.findIndex((p) => !bereitsGespielt.has([erster.id, p.id].sort().join("|")));
+    if (idx === -1) idx = 0;
+    paarungen.push([erster, rest.splice(idx, 1)[0]]);
+  }
+  return paarungen;
+}
+
+/* Schweizer System für das Vereinsturnier.
+   rangliste: Teilnehmer in Tabellenreihenfolge (Platz 1 zuerst), jeweils mit id.
+   erstesRunde: Runde 1 hat noch keine Tabelle — dort wird gelost.
+   lpzVon(id): LPZ des Spielers (fehlende LPZ zählt als 0, also als schwächster Spieler).
+   Freilos bei ungerader Zahl: in Runde 1 der Spieler mit der niedrigsten LPZ, danach der Letzte der Tabelle.
+   Wer schon ein Freilos hatte, bekommt kein zweites. */
+function schweizerPaarung(rangliste, bereitsGespielt, bereitsFreilos, erstesRunde = false, lpzVon = () => 0) {
+  const reihe = erstesRunde ? zufaelligMischen(rangliste) : gleichstandMischen(rangliste);
+  const hinweise = [];
+
+  if (reihe.length % 2 === 0) {
+    let paarungen = paarungOhneWiederholung(reihe, bereitsGespielt);
+    if (!paarungen) {
+      paarungen = paarungMitWiederholung(reihe, bereitsGespielt);
+      hinweise.push("Es gibt keine Paarung ohne Wiederholung mehr — mindestens ein Spiel steht deshalb ein zweites Mal an.");
+    }
+    return { paarungen, freilos: null, hinweise };
   }
 
-  const paarungen = [];
-  while (uebrig.length > 0) {
-    const erster = uebrig.shift();
-    let idx = uebrig.findIndex((p) => !bereitsGespielt.has([erster.id, p.id].sort().join("|")));
-    if (idx === -1) idx = 0;
-    const partner = uebrig.splice(idx, 1)[0];
-    paarungen.push([erster, partner]);
+  // Ungerade Zahl: Freilos-Anwärter in der Reihenfolge, in der sie dran sind
+  const anwaerter = erstesRunde
+    ? zufaelligMischen(reihe).sort((a, b) => (Number(lpzVon(a.id)) || 0) - (Number(lpzVon(b.id)) || 0))
+    : [...reihe].reverse();
+  const berechtigt = anwaerter.filter((s) => !bereitsFreilos.has(s.id));
+  if (berechtigt.length === 0) {
+    return { paarungen: [], freilos: null, hinweise, fehler: "Alle Teilnehmer hatten schon ein Freilos — eine weitere Runde ist bei dieser Teilnehmerzahl nicht mehr möglich." };
   }
-  return { paarungen, freilos };
+  for (const kandidat of berechtigt) {
+    const rest = reihe.filter((s) => s.id !== kandidat.id);
+    const paarungen = paarungOhneWiederholung(rest, bereitsGespielt);
+    if (paarungen) return { paarungen, freilos: kandidat, hinweise };
+  }
+  const kandidat = berechtigt[0];
+  hinweise.push("Es gibt keine Paarung ohne Wiederholung mehr — mindestens ein Spiel steht deshalb ein zweites Mal an.");
+  return { paarungen: paarungMitWiederholung(reihe.filter((s) => s.id !== kandidat.id), bereitsGespielt), freilos: kandidat, hinweise };
 }
 
 function berechneEinzelTabelle(teilnehmerIds, spiele, spielerNamen) {
@@ -168,13 +239,8 @@ function berechneEinzelTabelle(teilnehmerIds, spiele, spielerNamen) {
     a.gegner.push(s.spieler_b_id); b.gegner.push(s.spieler_a_id);
   });
   const liste = Object.values(stats);
-  liste.forEach((sp) => { sp.buchholz = sp.gegner.reduce((sum, gid) => sum + (stats[gid]?.siege ?? 0), 0); });
-  liste.sort((x, y) =>
-    y.siege - x.siege ||
-    y.buchholz - x.buchholz ||
-    (y.saetzeFuer - y.saetzeGegen) - (x.saetzeFuer - x.saetzeGegen) ||
-    (y.ballFuer - y.ballGegen) - (x.ballFuer - x.ballGegen)
-  );
+  // Rangfolge: Spielgewinne, bei Gleichstand Sätze, danach Punkte. Ein Freilos zählt als Spielgewinn ohne Sätze und Punkte.
+  liste.sort(vergleichRang);
   return liste;
 }
 
@@ -190,7 +256,7 @@ function berechneDoppelTabelle(paare, spiele) {
     if (s.saetze_a > s.saetze_b) { a.siege++; b.niederlagen++; } else { b.siege++; a.niederlagen++; }
   });
   const liste = Object.values(stats);
-  liste.sort((x, y) => y.siege - x.siege || (y.saetzeFuer - y.saetzeGegen) - (x.saetzeFuer - x.saetzeGegen) || (y.ballFuer - y.ballGegen) - (x.ballFuer - x.ballGegen));
+  liste.sort(vergleichRang);
   return liste;
 }
 
@@ -9732,11 +9798,18 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
   const [aktionLadend, setAktionLadend] = useState(false);
   const [fehler, setFehler] = useState(null);
   const [neuerTeilnehmerId, setNeuerTeilnehmerId] = useState("");
+  const [lpzNachSpieler, setLpzNachSpieler] = useState({}); // Spieler-ID -> LPZ (für das Freilos in Runde 1)
+  const [mannschaftenListe, setMannschaftenListe] = useState([]);
+  const [hinweise, setHinweise] = useState([]);
+  const [bearbeitenForm, setBearbeitenForm] = useState(null);
+  const [loeschenOffen, setLoeschenOffen] = useState(false);
+  const [mitVerknuepfungenLoeschen, setMitVerknuepfungenLoeschen] = useState(true);
+  const [druckRunde, setDruckRunde] = useState(null);
 
   const darf = darfTurniereVerwalten(profil) && turnier?.status !== "abgeschlossen";
 
-  async function laden() {
-    setLadend(true);
+  async function laden(still = false) {
+    if (!still) setLadend(true);
     const { data: t } = await supabase.from("turniere").select("*").eq("id", turnierId).single();
     setTurnier(t);
 
@@ -9757,10 +9830,38 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
     } else {
       setUmfrageJaIds([]);
     }
+    if (!still) await lpzLaden(sl ?? []);
     setLadend(false);
   }
 
+  // LPZ der Vereinsspieler: aus der offiziellen Mannschaftsmeldung bzw. den aktuellen Spielerwerten der XML-Schnittstelle
+  async function lpzLaden(spielerListe) {
+    const { data: aktiv } = await supabase.from("saisons").select("id").eq("aktiv", true);
+    const saisonIds = (aktiv ?? []).map((x) => x.id);
+    const [{ data: infos }, { data: xml }, { data: teams }] = await Promise.all([
+      saisonIds.length ? supabase.from("mannschaft_info").select("spieler").in("saison_id", saisonIds) : Promise.resolve({ data: [] }),
+      saisonIds.length ? supabase.from("team_spieler").select("name, lpz, mannschaft").in("saison_id", saisonIds).not("lpz", "is", null) : Promise.resolve({ data: [] }),
+      supabase.from("mannschaften").select("id, name, hierarchie_stufe"),
+    ]);
+    setMannschaftenListe(sortiereMannschaften(teams));
+    const eigeneXml = (xml ?? []).filter((r) => nameNormalisieren(r.mannschaft).replace(/ /g, "").startsWith("ttv97kamenz")).map((r) => ({ name: r.name, lpz: r.lpz }));
+    const meldungen = (infos ?? []).map((i) => i.spieler).filter(Array.isArray);
+    const karte = {};
+    for (const person of spielerListe) {
+      const treffer = [eigeneXml, ...meldungen].map((liste) => offiziellePosition(person, liste)).find((x) => lpzZahl(x?.lpz));
+      if (treffer) karte[person.id] = lpzZahl(treffer.lpz);
+    }
+    setLpzNachSpieler(karte);
+  }
+
   useEffect(() => { laden(); }, [turnierId]);
+
+  // Läuft das Turnier, holt die Ansicht alle 30 Sekunden still nach, was andere Spieler inzwischen eingetragen haben
+  useEffect(() => {
+    if (turnier?.status !== "laufend") return;
+    const uhr = setInterval(() => { if (!document.hidden) laden(true); }, 30000);
+    return () => clearInterval(uhr);
+  }, [turnier?.status, turnierId]);
 
   const spielerNamen = {};
   alleSpieler.forEach((s) => { spielerNamen[s.id] = `${s.vorname} ${s.nachname}`; });
@@ -9772,32 +9873,126 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
   const nochNichtUebernommen = umfrageJaIds.filter((id) => !teilnehmerIds.includes(id));
   const nichtTeilnehmer = alleSpieler.filter((s) => !teilnehmerIds.includes(s.id));
 
+  // Die Teilnehmer lassen sich nur ändern, solange das Turnier noch nicht gestartet ist
+  const teilnehmerAenderbar = darfTurniereVerwalten(profil) && turnier?.status === "anmeldung_offen" && spiele.length === 0 && paare.length === 0;
+
   async function teilnehmerAusUmfrageUebernehmen() {
-    if (nochNichtUebernommen.length === 0) return;
+    if (nochNichtUebernommen.length === 0 || !teilnehmerAenderbar) return;
+    setFehler(null);
     setAktionLadend(true);
-    await supabase.from("turnier_teilnehmer").insert(nochNichtUebernommen.map((spieler_id) => ({ turnier_id: turnierId, spieler_id })));
+    const { error } = await supabase.from("turnier_teilnehmer").insert(nochNichtUebernommen.map((spieler_id) => ({ turnier_id: turnierId, spieler_id })));
     setAktionLadend(false);
-    laden();
+    if (error) setFehler(`Die Teilnehmer konnten nicht übernommen werden: ${error.message}`);
+    laden(true);
   }
 
   async function teilnehmerHinzufuegen() {
-    if (!neuerTeilnehmerId) return;
-    await supabase.from("turnier_teilnehmer").insert({ turnier_id: turnierId, spieler_id: neuerTeilnehmerId });
+    if (!neuerTeilnehmerId || !teilnehmerAenderbar) return;
+    setFehler(null);
+    const { error } = await supabase.from("turnier_teilnehmer").insert({ turnier_id: turnierId, spieler_id: neuerTeilnehmerId });
+    if (error) setFehler(`Der Teilnehmer konnte nicht hinzugefügt werden: ${error.message}`);
     setNeuerTeilnehmerId("");
-    laden();
+    laden(true);
   }
 
   async function alleSpielerHinzufuegen() {
-    if (nichtTeilnehmer.length === 0) return;
+    if (nichtTeilnehmer.length === 0 || !teilnehmerAenderbar) return;
+    setFehler(null);
     setAktionLadend(true);
-    await supabase.from("turnier_teilnehmer").insert(nichtTeilnehmer.map((s) => ({ turnier_id: turnierId, spieler_id: s.id })));
+    const { error } = await supabase.from("turnier_teilnehmer").insert(nichtTeilnehmer.map((s) => ({ turnier_id: turnierId, spieler_id: s.id })));
     setAktionLadend(false);
-    laden();
+    if (error) setFehler(`Die Spieler konnten nicht hinzugefügt werden: ${error.message}`);
+    laden(true);
   }
 
   async function teilnehmerEntfernen(id) {
-    await supabase.from("turnier_teilnehmer").delete().eq("id", id);
-    laden();
+    if (!teilnehmerAenderbar) return;
+    setFehler(null);
+    const { data, error } = await supabase.from("turnier_teilnehmer").delete().eq("id", id).select("id");
+    if (error || !data?.length) setFehler(`Der Teilnehmer konnte nicht entfernt werden. ${error?.message ?? "Dafür fehlt die Berechtigung — bitte turniere-und-bilder.sql ausführen."}`);
+    laden(true);
+  }
+
+  // Turnier ändern (nur vor dem Start)
+  function bearbeitenOeffnen() {
+    setFehler(null);
+    setBearbeitenForm({
+      titel: turnier.titel ?? "", beschreibung: turnier.beschreibung ?? "", datum: turnier.datum ?? "",
+      saetzeProSpiel: turnier.saetze_pro_spiel, system: turnier.system, mitRueckspiel: Boolean(turnier.mit_rueckspiel),
+      poolA: turnier.doppel_pool_a ?? [], poolB: turnier.doppel_pool_b ?? [],
+    });
+  }
+
+  function poolUmschalten(feld, mannschaftId) {
+    setBearbeitenForm((f) => ({ ...f, [feld]: f[feld].includes(mannschaftId) ? f[feld].filter((id) => id !== mannschaftId) : [...f[feld], mannschaftId] }));
+  }
+
+  async function aenderungenSpeichern() {
+    const f = bearbeitenForm;
+    setFehler(null);
+    if (!f.titel.trim()) return setFehler("Bitte einen Titel eingeben.");
+    const doppel = turnier.typ === "doppel";
+    if (doppel && turnier.status === "anmeldung_offen" && spiele.length === 0 && (f.poolA.length === 0 || f.poolB.length === 0)) return setFehler("Bitte für beide Pools mindestens eine Mannschaft auswählen.");
+    const gestartet = turnier.status !== "anmeldung_offen" || spiele.length > 0;
+    const werte = {
+      titel: f.titel.trim(),
+      beschreibung: f.beschreibung.trim() || null,
+      datum: f.datum || null,
+    };
+    // Art, System und Sätze lassen sich nur ändern, solange noch nichts ausgelost ist
+    if (!gestartet) {
+      werte.saetze_pro_spiel = Number(f.saetzeProSpiel);
+      werte.mit_rueckspiel = doppel || f.system === "rundenturnier" ? f.mitRueckspiel : false;
+      if (!doppel) werte.system = f.system;
+      if (doppel) { werte.doppel_pool_a = f.poolA; werte.doppel_pool_b = f.poolB; }
+    }
+    setAktionLadend(true);
+    const { data, error } = await supabase.from("turniere").update(werte).eq("id", turnierId).select("id");
+    if (error || !data?.length) {
+      setAktionLadend(false);
+      return setFehler(`Die Änderungen konnten nicht gespeichert werden. ${error?.message ?? "Dafür fehlt die Berechtigung — bitte turniere-und-bilder.sql ausführen."}`);
+    }
+    // Umfrage und Kalendertermin ziehen mit (nicht kritisch: schlägt das fehl, bleibt das Turnier trotzdem geändert)
+    if (turnier.umfrage_id) {
+      await supabase.from("umfragen").update({ titel: `Anmeldung: ${werte.titel}`, beschreibung: f.datum ? `Termin: ${formatDatum(f.datum)}` : null }).eq("id", turnier.umfrage_id);
+    }
+    if (turnier.kalender_ereignis_id) {
+      const termin = { titel: werte.titel };
+      if (f.datum) {
+        const start = new Date(`${f.datum}T09:00`);
+        termin.datum = start.toISOString();
+        termin.datum_ende = new Date(start.getTime() + 4 * 60 * 60000).toISOString();
+      }
+      await supabase.from("kalender_ereignisse").update(termin).eq("id", turnier.kalender_ereignis_id);
+    }
+    setAktionLadend(false);
+    setBearbeitenForm(null);
+    laden(true);
+  }
+
+  // Turnier löschen. Zuerst das Turnier selbst; hängen Spiele daran, werden sie vorher entfernt.
+  async function turnierLoeschen() {
+    setFehler(null);
+    setAktionLadend(true);
+    const loeschen = () => supabase.from("turniere").delete().eq("id", turnierId).select("id");
+    let { data, error } = await loeschen();
+    if (error && error.code === "23503") {
+      for (const name of ["turnier_spiele", "turnier_paare", "turnier_teilnehmer"]) {
+        const r = await supabase.from(name).delete().eq("turnier_id", turnierId);
+        if (r.error) { setAktionLadend(false); return setFehler(`Das Turnier konnte nicht gelöscht werden: ${r.error.message}`); }
+      }
+      ({ data, error } = await loeschen());
+    }
+    if (error || !data?.length) {
+      setAktionLadend(false);
+      return setFehler(`Das Turnier konnte nicht gelöscht werden. ${error?.message ?? "Dafür fehlt die Berechtigung — bitte turniere-und-bilder.sql ausführen."}`);
+    }
+    if (mitVerknuepfungenLoeschen) {
+      if (turnier.umfrage_id) await supabase.from("umfragen").delete().eq("id", turnier.umfrage_id);
+      if (turnier.kalender_ereignis_id) await supabase.from("kalender_ereignisse").delete().eq("id", turnier.kalender_ereignis_id);
+    }
+    setAktionLadend(false);
+    onZurueck();
   }
 
   function mischen(liste) {
@@ -9859,26 +10054,37 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
   }
 
   async function naechsteRundeAuslosen() {
+    setFehler(null);
+    setHinweise([]);
     const stats = berechneEinzelTabelle(teilnehmerIds, spiele, spielerNamen);
     const bereitsGespielt = new Set();
     spiele.filter((s) => !s.ist_freilos).forEach((s) => bereitsGespielt.add([s.spieler_a_id, s.spieler_b_id].sort().join("|")));
     const bereitsFreilos = new Set(spiele.filter((s) => s.ist_freilos).map((s) => s.spieler_a_id ?? s.spieler_b_id));
 
-    const { paarungen, freilos } = schweizerPaarung(stats, bereitsGespielt, bereitsFreilos);
+    const erstesRunde = spiele.length === 0;
+    const { paarungen, freilos, hinweise: meldungen, fehler: auslosungFehler } =
+      schweizerPaarung(stats, bereitsGespielt, bereitsFreilos, erstesRunde, (id) => lpzNachSpieler[id] ?? 0);
+    if (auslosungFehler) return setFehler(auslosungFehler);
     const naechsteRunde = (turnier.aktuelle_runde || 0) + 1;
 
     setAktionLadend(true);
     const spieleNeu = paarungen.map(([a, b]) => ({ turnier_id: turnierId, runde: naechsteRunde, spieler_a_id: a.id, spieler_b_id: b.id }));
     if (freilos) {
+      // Freilos: ein Spielgewinn, aber ohne Sätze und Punkte
       spieleNeu.push({
         turnier_id: turnierId, runde: naechsteRunde, spieler_a_id: freilos.id, ist_freilos: true,
-        gespielt: true, gespielt_am: new Date().toISOString(), saetze_a: mehrheitSaetze(turnier.saetze_pro_spiel), saetze_b: 0,
+        gespielt: true, gespielt_am: new Date().toISOString(), saetze_a: 0, saetze_b: 0,
       });
     }
-    await supabase.from("turnier_spiele").insert(spieleNeu);
+    const { error } = await supabase.from("turnier_spiele").insert(spieleNeu);
+    if (error) {
+      setAktionLadend(false);
+      return setFehler(`Die Runde konnte nicht ausgelost werden: ${error.message}`);
+    }
     await supabase.from("turniere").update({ status: "laufend", aktuelle_runde: naechsteRunde }).eq("id", turnierId);
     setAktionLadend(false);
-    laden();
+    setHinweise(meldungen ?? []);
+    laden(true);
   }
 
   async function turnierAbschliessen() {
@@ -9887,9 +10093,17 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
   }
 
   async function ergebnisSpeichern(spielId, saetzeArray) {
+    setFehler(null);
     const { saetze_a, saetze_b } = berechneMatchAusSaetzen(saetzeArray);
-    await supabase.from("turnier_spiele").update({ saetze: saetzeArray, saetze_a, saetze_b, gespielt: true, gespielt_am: new Date().toISOString() }).eq("id", spielId);
-    laden();
+    const { data, error } = await supabase
+      .from("turnier_spiele")
+      .update({ saetze: saetzeArray, saetze_a, saetze_b, gespielt: true, gespielt_am: new Date().toISOString() })
+      .eq("id", spielId)
+      .select("id");
+    if (error || !data?.length) {
+      setFehler(`Das Ergebnis konnte nicht gespeichert werden. ${error?.message ?? "Dafür fehlt die Berechtigung — bitte turniere-und-bilder.sql ausführen."}`);
+    }
+    laden(true);
   }
 
   if (ladend || !turnier) return <Leerzustand text="Lade Turnier…" />;
@@ -9901,6 +10115,27 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
   const kannNaechsteRundeAuslosen = darf && !istDoppel && turnier.system === "schweizer_system" && (turnier.aktuelle_runde === 0 || aktuelleRundeFertig) && teilnehmer.length >= 2;
 
   const tabelle = istDoppel ? berechneDoppelTabelle(paare.map((p) => ({ id: p.id, name: paarNamen[p.id] })), spiele) : berechneEinzelTabelle(teilnehmerIds, spiele, spielerNamen);
+
+  // Jeder Spieler trägt das Ergebnis seiner eigenen Partie selbst ein. Im Schweizer System nur in der laufenden Runde,
+  // damit eine bereits abgeschlossene Runde nicht nachträglich verändert wird.
+  const meinePaarIds = paare.filter((p) => p.spieler_a_id === profil.id || p.spieler_b_id === profil.id).map((p) => p.id);
+  const meinSpiel = (sp) => !sp.ist_freilos && (istDoppel
+    ? meinePaarIds.includes(sp.paar_a_id) || meinePaarIds.includes(sp.paar_b_id)
+    : sp.spieler_a_id === profil.id || sp.spieler_b_id === profil.id);
+  const spielerDarfEintragen = (sp) =>
+    turnier.status === "laufend" && meinSpiel(sp) && (turnier.system !== "schweizer_system" || sp.runde === turnier.aktuelle_runde);
+  const meineOffenenSpiele = spiele.filter((sp) => !sp.gespielt && spielerDarfEintragen(sp)).slice(0, 3);
+  const imBlock = new Set(meineOffenenSpiele.map((sp) => sp.id));
+  const kannEintragen = (sp) => !imBlock.has(sp.id) && (darf || spielerDarfEintragen(sp));
+  const spielNamen = (sp) => ({
+    nameA: istDoppel ? paarNamen[sp.paar_a_id] : spielerNamen[sp.spieler_a_id],
+    nameB: sp.ist_freilos ? "Freilos" : istDoppel ? paarNamen[sp.paar_b_id] : spielerNamen[sp.spieler_b_id],
+  });
+  const gestartet = turnier.status !== "anmeldung_offen" || spiele.length > 0;
+  const rundenBezeichnung = (runde) =>
+    turnier.mit_rueckspiel && (istDoppel || turnier.system === "rundenturnier")
+      ? (runde === 1 ? "Hinspiel" : runde === 2 ? "Rückspiel" : `Runde ${runde}`)
+      : istDoppel ? "Spiele" : `Runde ${runde}`;
 
   return (
     <div className="space-y-4 max-w-5xl">
@@ -9916,16 +10151,123 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
           {turnier.datum ? ` · ${formatDatum(turnier.datum)}` : ""} · {mehrheitSaetze(turnier.saetze_pro_spiel)} Gewinnsätze
           {turnier.mit_rueckspiel ? " · Hin- und Rückspiel" : ""}
         </p>
-        {darfTurniereVerwalten(profil) && turnier.status === "laufend" && (
-          <button onClick={turnierAbschliessen} className="text-xs underline mt-2" style={{ color: COLORS.orangeDeep }}>Turnier abschließen</button>
+        {darfTurniereVerwalten(profil) && (
+          <div className="flex flex-wrap items-center gap-4 mt-3">
+            {turnier.status === "laufend" && (
+              <button onClick={turnierAbschliessen} className="text-xs underline" style={{ color: COLORS.orangeDeep }}>Turnier abschließen</button>
+            )}
+            {!bearbeitenForm && (
+              <button onClick={bearbeitenOeffnen} className="text-xs flex items-center gap-1" style={{ color: COLORS.petrol }}>
+                <Pencil size={12} /> Turnier bearbeiten
+              </button>
+            )}
+            {!loeschenOffen && (
+              <button onClick={() => setLoeschenOffen(true)} className="text-xs flex items-center gap-1" style={{ color: COLORS.orangeDeep }}>
+                <Trash2 size={12} /> Turnier löschen
+              </button>
+            )}
+          </div>
+        )}
+
+        {loeschenOffen && (
+          <div className="mt-3 p-3 rounded-md border" style={{ background: "#FBE9DA" }}>
+            <p className="text-sm font-semibold" style={{ color: COLORS.anthracite }}>Turnier „{turnier.titel}“ wirklich löschen?</p>
+            <p className="text-xs text-gray-600 mt-1">Alle Teilnehmer, Spiele und Ergebnisse gehen verloren. Das lässt sich nicht rückgängig machen.</p>
+            {(turnier.umfrage_id || turnier.kalender_ereignis_id) && (
+              <label className="flex items-center gap-2 text-xs mt-2">
+                <input type="checkbox" checked={mitVerknuepfungenLoeschen} onChange={(e) => setMitVerknuepfungenLoeschen(e.target.checked)} />
+                Anmelde-Umfrage und Kalendertermin ebenfalls löschen
+              </label>
+            )}
+            <div className="flex gap-2 mt-3">
+              <button onClick={turnierLoeschen} disabled={aktionLadend} className="px-3 py-1.5 rounded-md text-white text-xs font-semibold" style={{ background: COLORS.orangeDeep, opacity: aktionLadend ? 0.6 : 1 }}>
+                {aktionLadend ? "Lösche…" : "Endgültig löschen"}
+              </button>
+              <button onClick={() => setLoeschenOffen(false)} className="px-3 py-1.5 rounded-md text-xs border bg-white">Abbrechen</button>
+            </div>
+          </div>
+        )}
+
+        {bearbeitenForm && (
+          <div className="mt-4 space-y-3 border-t pt-4">
+            <input placeholder="Titel" value={bearbeitenForm.titel} onChange={(e) => setBearbeitenForm({ ...bearbeitenForm, titel: e.target.value })} className="w-full border rounded-md px-3 py-2 text-sm" />
+            <textarea placeholder="Beschreibung (optional)" value={bearbeitenForm.beschreibung} onChange={(e) => setBearbeitenForm({ ...bearbeitenForm, beschreibung: e.target.value })} rows={2} className="w-full border rounded-md px-3 py-2 text-sm" />
+            <div>
+              <label className="block text-xs text-gray-400 mb-1">Datum (optional)</label>
+              <input type="date" style={{ width: "100%", minWidth: 0, maxWidth: "100%", boxSizing: "border-box", WebkitAppearance: "none", appearance: "none" }} value={bearbeitenForm.datum} onChange={(e) => setBearbeitenForm({ ...bearbeitenForm, datum: e.target.value })} className="w-full border rounded-md px-3 py-2 text-sm" />
+            </div>
+            {!gestartet ? (
+              <>
+                {!istDoppel && (
+                  <div className="flex gap-2">
+                    {[["schweizer_system", "Schweizer System"], ["rundenturnier", "Jeder gegen Jeden"]].map(([wert, text]) => (
+                      <button key={wert} onClick={() => setBearbeitenForm({ ...bearbeitenForm, system: wert })} className="flex-1 px-3 py-2 rounded-md text-sm font-semibold" style={bearbeitenForm.system === wert ? { background: COLORS.orange, color: "white" } : { background: "#fff", border: "1px solid #ddd" }}>
+                        {text}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {istDoppel && ["poolA", "poolB"].map((feld) => (
+                  <div key={feld}>
+                    <label className="block text-xs text-gray-400 mb-1">{feld === "poolA" ? "Pool A" : "Pool B"}</label>
+                    <div className="flex flex-wrap gap-2">
+                      {mannschaftenListe.map((m) => (
+                        <button key={m.id} onClick={() => poolUmschalten(feld, m.id)} className="px-3 py-1.5 rounded-full text-xs font-semibold" style={bearbeitenForm[feld].includes(m.id) ? { background: COLORS.petrol, color: "white" } : { background: "#fff", border: "1px solid #ddd" }}>
+                          {m.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+                <select value={bearbeitenForm.saetzeProSpiel} onChange={(e) => setBearbeitenForm({ ...bearbeitenForm, saetzeProSpiel: e.target.value })} className="w-full border rounded-md px-3 py-2 text-sm">
+                  <option value={1}>1 Gewinnsatz (schnelles Spiel)</option>
+                  <option value={3}>2 Gewinnsätze</option>
+                  <option value={5}>3 Gewinnsätze (Standard)</option>
+                </select>
+                {(istDoppel || bearbeitenForm.system === "rundenturnier") && (
+                  <label className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" checked={bearbeitenForm.mitRueckspiel} onChange={(e) => setBearbeitenForm({ ...bearbeitenForm, mitRueckspiel: e.target.checked })} />
+                    Hin- und Rückspiel
+                  </label>
+                )}
+              </>
+            ) : (
+              <p className="text-xs text-gray-400">Das Turnier ist bereits gestartet — System, Sätze und Teilnehmer lassen sich jetzt nicht mehr ändern. Titel, Beschreibung und Datum schon.</p>
+            )}
+            <div className="flex gap-2">
+              <button onClick={aenderungenSpeichern} disabled={aktionLadend} className="px-4 py-2 rounded-md text-white text-sm font-semibold" style={{ background: COLORS.orange, opacity: aktionLadend ? 0.6 : 1 }}>
+                {aktionLadend ? "Speichere…" : "Änderungen speichern"}
+              </button>
+              <button onClick={() => setBearbeitenForm(null)} className="px-4 py-2 rounded-md text-sm border">Abbrechen</button>
+            </div>
+          </div>
         )}
       </div>
+
+      {meineOffenenSpiele.length > 0 && (
+        <div className="bg-white rounded-lg border-2 p-5" style={{ borderColor: COLORS.petrol }}>
+          <SectionLabel icon={Trophy}>{meineOffenenSpiele.length === 1 ? "Dein Spiel" : "Deine Spiele"}</SectionLabel>
+          <p className="text-xs text-gray-500 mb-1">Trag hier die Sätze ein, sobald ihr fertig seid. Das Ergebnis wird dem Spiel direkt zugeordnet und ist für alle sichtbar.</p>
+          <div className="divide-y">
+            {meineOffenenSpiele.map((sp) => (
+              <SpielZeile
+                key={sp.id}
+                spiel={sp}
+                {...spielNamen(sp)}
+                saetzeProSpiel={turnier.saetze_pro_spiel}
+                darf={true}
+                onSpeichern={(saetze) => ergebnisSpeichern(sp.id, saetze)}
+              />
+            ))}
+          </div>
+        </div>
+      )}
 
       {turnier.umfrage_id && (
         <div className="bg-white rounded-lg border p-5">
           <SectionLabel icon={Vote}>Anmeldung</SectionLabel>
           <p className="text-sm text-gray-500">{umfrageJaIds.length} Zusagen über die Anmelde-Umfrage.</p>
-          {darf && nochNichtUebernommen.length > 0 && (
+          {teilnehmerAenderbar && nochNichtUebernommen.length > 0 && (
             <button onClick={teilnehmerAusUmfrageUebernehmen} disabled={aktionLadend} className="mt-2 px-3 py-1.5 rounded-md text-white text-xs font-semibold" style={{ background: COLORS.orange }}>
               {nochNichtUebernommen.length} neue Zusage(n) übernehmen
             </button>
@@ -9939,14 +10281,18 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
           {teilnehmer.map((t) => (
             <span key={t.id} className="text-xs px-2 py-1 rounded-full flex items-center gap-1" style={{ background: "#F1F1EF" }}>
               {spielerNamen[t.spieler_id] ?? "?"}
-              {darf && turnier.status === "anmeldung_offen" && (
+              {lpzNachSpieler[t.spieler_id] && <span className="text-[10px] text-gray-400">LPZ {lpzNachSpieler[t.spieler_id]}</span>}
+              {teilnehmerAenderbar && (
                 <button onClick={() => teilnehmerEntfernen(t.id)} className="text-gray-400 hover:text-gray-600"><X size={12} /></button>
               )}
             </span>
           ))}
           {teilnehmer.length === 0 && <p className="text-sm text-gray-400">Noch keine Teilnehmer.</p>}
         </div>
-        {darf && turnier.status === "anmeldung_offen" && nichtTeilnehmer.length > 0 && (
+        {darfTurniereVerwalten(profil) && gestartet && (
+          <p className="text-xs text-gray-400">Das Turnier ist gestartet — die Teilnehmer lassen sich nicht mehr ändern.</p>
+        )}
+        {teilnehmerAenderbar && nichtTeilnehmer.length > 0 && (
           <div className="space-y-2">
             <div className="flex gap-2">
               <select value={neuerTeilnehmerId} onChange={(e) => setNeuerTeilnehmerId(e.target.value)} className="flex-1 border rounded-md px-3 py-2 text-sm">
@@ -9976,6 +10322,16 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
         </button>
       )}
 
+      {kannNaechsteRundeAuslosen && teilnehmer.length % 2 === 1 && (
+        <p className="text-xs text-gray-500">
+          Ungerade Teilnehmerzahl: {spiele.length === 0
+            ? "Das Freilos in Runde 1 bekommt der Spieler mit der niedrigsten LPZ (wer keine LPZ hat, zählt als niedrigster)."
+            : "Das Freilos bekommt der Letzte der Tabelle, der noch keins hatte."}
+          {" "}Es zählt als Spielgewinn ohne Sätze und Punkte, und niemand bekommt es zweimal.
+        </p>
+      )}
+      {hinweise.map((h, i) => <p key={i} className="text-xs" style={{ color: COLORS.orangeDeep }}>{h}</p>)}
+
       {kannNaechsteRundeAuslosen && (
         <button onClick={naechsteRundeAuslosen} disabled={aktionLadend} className="w-full px-4 py-3 rounded-md text-white text-sm font-semibold" style={{ background: COLORS.orange, opacity: aktionLadend ? 0.6 : 1 }}>
           {aktionLadend ? "Lose…" : `Runde ${(turnier.aktuelle_runde || 0) + 1} auslosen`}
@@ -9996,20 +10352,22 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
           <div className="space-y-4">
             {rundenNummern.map((runde) => (
               <div key={runde} className="bg-white rounded-lg border p-5">
-                <SectionLabel icon={ShieldCheck}>
-                  {turnier.mit_rueckspiel && (istDoppel || turnier.system === "rundenturnier")
-                    ? (runde === 1 ? "Hinspiel" : runde === 2 ? "Rückspiel" : `Runde ${runde}`)
-                    : istDoppel ? "Spiele" : `Runde ${runde}`}
-                </SectionLabel>
+                <div className="flex items-start justify-between gap-2">
+                  <SectionLabel icon={ShieldCheck}>{rundenBezeichnung(runde)}</SectionLabel>
+                  {darfTurniereVerwalten(profil) && spiele.some((s) => s.runde === runde && !s.ist_freilos) && (
+                    <button onClick={() => setDruckRunde(runde)} className="text-xs flex items-center gap-1 shrink-0" style={{ color: COLORS.petrol }}>
+                      <Printer size={13} /> Spielzettel
+                    </button>
+                  )}
+                </div>
                 <div className="divide-y">
                   {spiele.filter((s) => s.runde === runde).map((s) => (
                     <SpielZeile
                       key={s.id}
                       spiel={s}
-                      nameA={istDoppel ? paarNamen[s.paar_a_id] : spielerNamen[s.spieler_a_id]}
-                      nameB={s.ist_freilos ? "Freilos" : istDoppel ? paarNamen[s.paar_b_id] : spielerNamen[s.spieler_b_id]}
+                      {...spielNamen(s)}
                       saetzeProSpiel={turnier.saetze_pro_spiel}
-                      darf={darf}
+                      darf={kannEintragen(s)}
                       onSpeichern={(saetze) => ergebnisSpeichern(s.id, saetze)}
                     />
                   ))}
@@ -10029,8 +10387,7 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
                   <th className="py-2 pr-2">Name</th>
                   <th className="py-2 px-2 text-center">Siege</th>
                   <th className="py-2 px-2 text-center">Sätze</th>
-                  <th className="py-2 px-2 text-center">Bälle</th>
-                  {!istDoppel && turnier.system === "schweizer_system" && <th className="py-2 px-2 text-center">Buchholz</th>}
+                  <th className="py-2 px-2 text-center">Punkte</th>
                 </tr>
               </thead>
               <tbody>
@@ -10041,7 +10398,6 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
                     <td className="py-2 px-2 text-center">{r.siege}-{r.niederlagen}</td>
                     <td className="py-2 px-2 text-center">{r.saetzeFuer}:{r.saetzeGegen}</td>
                     <td className="py-2 px-2 text-center">{r.ballFuer}:{r.ballGegen}</td>
-                    {!istDoppel && turnier.system === "schweizer_system" && <td className="py-2 px-2 text-center">{r.buchholz}</td>}
                   </tr>
                 ))}
               </tbody>
@@ -10049,7 +10405,90 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
           </div>
         )}
       </div>
+
+      {druckRunde !== null && (
+        <SpielzettelDruck
+          titel={turnier.titel}
+          rundenName={rundenBezeichnung(druckRunde)}
+          saetzeProSpiel={turnier.saetze_pro_spiel}
+          spiele={spiele.filter((sp) => sp.runde === druckRunde && !sp.ist_freilos).map((sp) => ({ id: sp.id, ...spielNamen(sp) }))}
+          onSchliessen={() => setDruckRunde(null)}
+        />
+      )}
     </div>
+  );
+}
+
+// Spielzettel zum Ausschneiden: je Partie ein Zettel mit Feldern für die Sätze, zum Eintragen am Tisch und Abgeben beim Schiedsrichter
+function SpielzettelDruck({ titel, rundenName, saetzeProSpiel, spiele, onSchliessen }) {
+  const [tische, setTische] = useState(String(spiele.length));
+  const anzahlTische = Math.max(0, Math.floor(Number(tische) || 0));
+  const satzZeilen = Array.from({ length: saetzeProSpiel }, (_, i) => i + 1);
+  const gewinnsaetze = mehrheitSaetze(saetzeProSpiel);
+
+  const css = `
+    .spielzettel-portal { position: fixed; inset: 0; z-index: 9999; background: #fff; overflow: auto; color: #000; font-family: Arial, Helvetica, sans-serif; }
+    .spielzettel-steuerung { position: sticky; top: 0; z-index: 1; background: #F4F3EF; padding: 10px 14px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid #ddd; font-size: 13px; }
+    .spielzettel-raster { display: grid; grid-template-columns: 1fr 1fr; width: 190mm; margin: 10px auto 40px; }
+    .spielzettel { box-sizing: border-box; height: 64mm; padding: 2.5mm 4mm; border: 0.3mm dashed #555; break-inside: avoid; page-break-inside: avoid; font-size: 8.5pt; display: flex; flex-direction: column; overflow: hidden; }
+    .spielzettel .kopf { display: flex; justify-content: space-between; gap: 4mm; font-size: 8pt; border-bottom: 0.2mm solid #000; padding-bottom: 0.8mm; margin-bottom: 1mm; }
+    .spielzettel .namen { font-size: 8.5pt; line-height: 1.25; margin-bottom: 1mm; }
+    .spielzettel table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    .spielzettel th, .spielzettel td { border: 0.2mm solid #000; text-align: center; padding: 0; height: 5.3mm; font-size: 8pt; }
+    .spielzettel th { height: 4.2mm; font-weight: bold; }
+    .spielzettel .ergebnis { margin-top: 1.5mm; font-size: 8.5pt; }
+    .spielzettel .unterschrift { margin-top: auto; display: flex; gap: 4mm; font-size: 7pt; padding-top: 2mm; }
+    .spielzettel .unterschrift div { flex: 1; border-top: 0.2mm solid #000; padding-top: 0.5mm; text-align: center; }
+    @media print {
+      body > *:not(.spielzettel-portal) { display: none !important; }
+      .spielzettel-portal { position: static !important; overflow: visible !important; }
+      .spielzettel-steuerung { display: none !important; }
+      .spielzettel-raster { margin: 0 auto; }
+      @page { size: A4 portrait; margin: 8mm; }
+    }
+  `;
+
+  return createPortal(
+    <div className="spielzettel-portal">
+      <style>{css}</style>
+      <div className="spielzettel-steuerung">
+        <button onClick={() => window.print()} style={{ background: COLORS.orange, color: "#fff", border: 0, borderRadius: 6, padding: "7px 14px", fontWeight: 700 }}>Drucken</button>
+        <button onClick={onSchliessen} style={{ background: "#fff", border: "1px solid #ccc", borderRadius: 6, padding: "7px 14px" }}>Schließen</button>
+        <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          Tische
+          <input type="number" min={0} value={tische} onChange={(e) => setTische(e.target.value)} style={{ width: 56, border: "1px solid #ccc", borderRadius: 6, padding: "5px 6px" }} />
+          <span style={{ color: "#777" }}>(0 = Tischnummer von Hand eintragen)</span>
+        </label>
+        <span style={{ color: "#777" }}>{spiele.length} Zettel, 8 pro A4-Seite — entlang der gestrichelten Linien ausschneiden.</span>
+      </div>
+      <div className="spielzettel-raster">
+        {spiele.map((sp, i) => (
+          <div key={sp.id} className="spielzettel">
+            <div className="kopf">
+              <span><b>{titel}</b> · {rundenName}</span>
+              <span>Tisch {anzahlTische > 0 ? (i % anzahlTische) + 1 : "____"}</span>
+            </div>
+            <div className="namen">
+              <div><b>A:</b> {sp.nameA}</div>
+              <div><b>B:</b> {sp.nameB}</div>
+            </div>
+            <table>
+              <thead>
+                <tr><th style={{ width: "16%" }}>Satz</th><th>A</th><th>B</th></tr>
+              </thead>
+              <tbody>
+                {satzZeilen.map((n) => (
+                  <tr key={n}><td>{n}</td><td></td><td></td></tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="ergebnis">Gewonnene Sätze (bis {gewinnsaetze}): A ____ : ____ B &nbsp;&nbsp; Sieger: ____</div>
+            <div className="unterschrift"><div>Spieler A</div><div>Spieler B</div></div>
+          </div>
+        ))}
+      </div>
+    </div>,
+    document.body
   );
 }
 
@@ -10481,6 +10920,66 @@ function TextMitLinks({ text, farbe }) {
 
 const NEWS_SICHTBAR = 3;
 
+/* ---------- Bilder bei den Neuigkeiten ----------
+   Fotos vom Handy sind oft 5 MB und mehr. Sie werden deshalb vor dem Hochladen im Browser auf höchstens
+   1600 Pixel Kantenlänge verkleinert (ca. 300-500 KB) und liegen im öffentlichen Speicher "news-bilder". */
+const NEWS_BILD_SPEICHER = "news-bilder";
+const NEWS_MAX_BILDER = 8;
+
+async function bildVerkleinern(datei, maxKante = 1600, qualitaet = 0.82) {
+  const bild = await new Promise((ok, fehl) => {
+    const url = URL.createObjectURL(datei);
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); ok(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); fehl(new Error(`„${datei.name}“ konnte nicht als Bild gelesen werden.`)); };
+    img.src = url;
+  });
+  const faktor = Math.min(1, maxKante / Math.max(bild.naturalWidth, bild.naturalHeight));
+  const breite = Math.max(1, Math.round(bild.naturalWidth * faktor));
+  const hoehe = Math.max(1, Math.round(bild.naturalHeight * faktor));
+  const leinwand = document.createElement("canvas");
+  leinwand.width = breite;
+  leinwand.height = hoehe;
+  const stift = leinwand.getContext("2d");
+  stift.fillStyle = "#ffffff";
+  stift.fillRect(0, 0, breite, hoehe);
+  stift.drawImage(bild, 0, 0, breite, hoehe);
+  return new Promise((ok, fehl) =>
+    leinwand.toBlob((blob) => (blob ? ok(blob) : fehl(new Error("Das Bild konnte nicht verkleinert werden."))), "image/jpeg", qualitaet)
+  );
+}
+
+async function newsBilderLoeschen(urls) {
+  const pfade = (urls ?? [])
+    .map((u) => String(u).split(`/${NEWS_BILD_SPEICHER}/`)[1])
+    .filter(Boolean)
+    .map((t) => decodeURIComponent(t.split("?")[0]));
+  if (pfade.length > 0) await supabase.storage.from(NEWS_BILD_SPEICHER).remove(pfade);
+}
+
+// Großansicht: tippen zum Weiterblättern, X zum Schließen
+function Bildbetrachter({ bilder, start, onSchliessen }) {
+  const [index, setIndex] = useState(start);
+  const weiter = (richtung) => setIndex((i) => (i + richtung + bilder.length) % bilder.length);
+  return createPortal(
+    <div
+      onClick={onSchliessen}
+      style={{ position: "fixed", inset: 0, zIndex: 9999, background: "rgba(0,0,0,0.88)", display: "flex", alignItems: "center", justifyContent: "center" }}
+    >
+      <img src={bilder[index]} alt="" onClick={(e) => { e.stopPropagation(); if (bilder.length > 1) weiter(1); }} style={{ maxWidth: "96vw", maxHeight: "88vh", objectFit: "contain" }} />
+      <button onClick={onSchliessen} aria-label="Schließen" style={{ position: "absolute", top: 14, right: 16, color: "#fff", background: "rgba(0,0,0,0.4)", border: 0, borderRadius: 20, width: 36, height: 36, fontSize: 20 }}>×</button>
+      {bilder.length > 1 && (
+        <>
+          <button onClick={(e) => { e.stopPropagation(); weiter(-1); }} aria-label="Zurück" style={{ position: "absolute", left: 10, color: "#fff", background: "rgba(0,0,0,0.4)", border: 0, borderRadius: 20, width: 40, height: 40, fontSize: 22 }}>‹</button>
+          <button onClick={(e) => { e.stopPropagation(); weiter(1); }} aria-label="Weiter" style={{ position: "absolute", right: 10, color: "#fff", background: "rgba(0,0,0,0.4)", border: 0, borderRadius: 20, width: 40, height: 40, fontSize: 22 }}>›</button>
+          <span style={{ position: "absolute", bottom: 14, color: "#fff", fontSize: 13 }}>{index + 1} / {bilder.length}</span>
+        </>
+      )}
+    </div>,
+    document.body
+  );
+}
+
 function News({ profil }) {
   const [beitraege, setBeitraege] = useState([]);
   const [autoren, setAutoren] = useState({});
@@ -10489,7 +10988,10 @@ function News({ profil }) {
   const [alleZeigen, setAlleZeigen] = useState(false);
   const [formOffen, setFormOffen] = useState(false);
   const [bearbeiteId, setBearbeiteId] = useState(null);
-  const [form, setForm] = useState({ titel: "", inhalt: "", mannschaftId: "" });
+  const [form, setForm] = useState({ titel: "", inhalt: "", mannschaftId: "", bilder: [] });
+  const [urspruenglicheBilder, setUrspruenglicheBilder] = useState([]); // Bilder, die schon im gespeicherten Beitrag stehen
+  const [bildLaeuft, setBildLaeuft] = useState(false);
+  const [betrachter, setBetrachter] = useState(null);
   const [loeschenBestaetigung, setLoeschenBestaetigung] = useState(null);
   const [speichernLadend, setSpeichernLadend] = useState(false);
   const [fehler, setFehler] = useState(null);
@@ -10518,13 +11020,56 @@ function News({ profil }) {
     setFehler(null);
     if (beitrag) {
       setBearbeiteId(beitrag.id);
-      setForm({ titel: beitrag.titel, inhalt: beitrag.inhalt, mannschaftId: beitrag.mannschaft_id ?? "" });
+      const vorhandene = Array.isArray(beitrag.bilder) ? beitrag.bilder : [];
+      setUrspruenglicheBilder(vorhandene);
+      setForm({ titel: beitrag.titel, inhalt: beitrag.inhalt, mannschaftId: beitrag.mannschaft_id ?? "", bilder: vorhandene });
     } else {
       setBearbeiteId(null);
+      setUrspruenglicheBilder([]);
       // Wer nur für die eigene Mannschaft schreiben darf, startet mit ihr; wer für alle schreiben darf, mit dem ganzen Verein
-      setForm({ titel: "", inhalt: "", mannschaftId: darfFuerAlle ? "" : (profil.mannschaft_id ?? "") });
+      setForm({ titel: "", inhalt: "", mannschaftId: darfFuerAlle ? "" : (profil.mannschaft_id ?? ""), bilder: [] });
     }
     setFormOffen(true);
+  }
+
+  async function bilderHinzufuegen(dateien) {
+    const liste = Array.from(dateien ?? []);
+    if (liste.length === 0) return;
+    setFehler(null);
+    setBildLaeuft(true);
+    const neu = [];
+    for (const datei of liste) {
+      if (form.bilder.length + neu.length >= NEWS_MAX_BILDER) {
+        setFehler(`Pro Beitrag sind höchstens ${NEWS_MAX_BILDER} Bilder möglich.`);
+        break;
+      }
+      try {
+        if (!String(datei.type).startsWith("image/")) throw new Error(`„${datei.name}“ ist kein Bild.`);
+        const blob = await bildVerkleinern(datei);
+        const pfad = `${profil.id}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
+        const { error } = await supabase.storage.from(NEWS_BILD_SPEICHER).upload(pfad, blob, { contentType: "image/jpeg" });
+        if (error) throw new Error(`Das Bild konnte nicht hochgeladen werden: ${error.message}${/bucket|not found|row-level/i.test(error.message) ? " — bitte turniere-und-bilder.sql ausführen." : ""}`);
+        neu.push(supabase.storage.from(NEWS_BILD_SPEICHER).getPublicUrl(pfad).data.publicUrl);
+      } catch (e) {
+        setFehler(String(e?.message ?? e));
+      }
+    }
+    if (neu.length > 0) setForm((f) => ({ ...f, bilder: [...f.bilder, ...neu] }));
+    setBildLaeuft(false);
+  }
+
+  // Ein Bild, das erst in diesem Formular hochgeladen wurde, verschwindet sofort; ein bereits veröffentlichtes erst beim Speichern
+  async function bildEntfernen(url) {
+    setForm((f) => ({ ...f, bilder: f.bilder.filter((u) => u !== url) }));
+    if (!urspruenglicheBilder.includes(url)) await newsBilderLoeschen([url]);
+  }
+
+  async function formularSchliessen() {
+    const verwaist = form.bilder.filter((u) => !urspruenglicheBilder.includes(u));
+    if (verwaist.length > 0) await newsBilderLoeschen(verwaist);
+    setFormOffen(false);
+    setBearbeiteId(null);
+    setFehler(null);
   }
 
   async function speichern() {
@@ -10536,10 +11081,16 @@ function News({ profil }) {
       inhalt: form.inhalt.trim(),
       mannschaft_id: form.mannschaftId || null,
     };
+    // Die Spalte "bilder" wird nur angefasst, wenn Bilder im Spiel sind — Beiträge ohne Bild gehen also auch ohne die Datenbankänderung
+    if (form.bilder.length > 0 || urspruenglicheBilder.length > 0) werte.bilder = form.bilder;
     const ergebnis = bearbeiteId
       ? await supabase.from("news").update({ ...werte, aktualisiert_am: new Date().toISOString() }).eq("id", bearbeiteId)
       : await supabase.from("news").insert({ ...werte, autor_id: profil.id, art: "neuigkeit" }).select("id").single();
     const { error } = ergebnis;
+    if (!error) {
+      const entfernt = urspruenglicheBilder.filter((u) => !form.bilder.includes(u));
+      if (entfernt.length > 0) newsBilderLoeschen(entfernt);
+    }
 
     // Nur bei neuen Beiträgen benachrichtigen, nicht bei jeder Korrektur
     if (!bearbeiteId && !error && ergebnis.data?.id) {
@@ -10554,9 +11105,11 @@ function News({ profil }) {
 
   async function loeschen(id) {
     if (loeschenBestaetigung !== id) return setLoeschenBestaetigung(id);
+    const beitrag = beitraege.find((b) => b.id === id);
     const { error } = await supabase.from("news").delete().eq("id", id);
     setLoeschenBestaetigung(null);
     if (error) return setFehler(error.message);
+    if (Array.isArray(beitrag?.bilder) && beitrag.bilder.length > 0) newsBilderLoeschen(beitrag.bilder);
     laden();
   }
 
@@ -10594,6 +11147,39 @@ function News({ profil }) {
             rows={4}
             className="w-full border rounded-md px-3 py-2 text-sm mb-3"
           />
+          <label className="block text-xs text-gray-500 mb-1">Bilder (optional, bis zu {NEWS_MAX_BILDER})</label>
+          <div className="flex flex-wrap gap-2 mb-3">
+            {form.bilder.map((url) => (
+              <div key={url} className="relative w-20 h-20 rounded-md overflow-hidden bg-gray-100">
+                <img src={url} alt="" className="w-full h-full object-cover" />
+                <button
+                  onClick={() => bildEntfernen(url)}
+                  aria-label="Bild entfernen"
+                  className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full flex items-center justify-center text-white"
+                  style={{ background: "rgba(0,0,0,0.55)" }}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            ))}
+            {form.bilder.length < NEWS_MAX_BILDER && (
+              <label
+                className="w-20 h-20 rounded-md border-2 border-dashed flex flex-col items-center justify-center text-[11px] text-gray-400 cursor-pointer"
+                style={{ opacity: bildLaeuft ? 0.5 : 1 }}
+              >
+                {bildLaeuft ? <Loader2 size={18} className="animate-spin" /> : <Plus size={18} />}
+                {bildLaeuft ? "Lade…" : "Bild"}
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  disabled={bildLaeuft}
+                  onChange={(e) => { bilderHinzufuegen(e.target.files); e.target.value = ""; }}
+                />
+              </label>
+            )}
+          </div>
           <label className="block text-xs text-gray-500 mb-1">Für wen ist der Beitrag?</label>
           <select
             value={form.mannschaftId}
@@ -10614,18 +11200,20 @@ function News({ profil }) {
           <div className="flex gap-2">
             <button
               onClick={speichern}
-              disabled={speichernLadend}
+              disabled={speichernLadend || bildLaeuft}
               className="px-4 py-2 rounded-md text-white text-sm font-semibold"
               style={{ background: COLORS.orange, opacity: speichernLadend ? 0.6 : 1 }}
             >
               {speichernLadend ? "Speichere…" : bearbeiteId ? "Änderungen speichern" : "Veröffentlichen"}
             </button>
-            <button onClick={() => { setFormOffen(false); setBearbeiteId(null); setFehler(null); }} className="px-4 py-2 rounded-md text-sm border">
+            <button onClick={formularSchliessen} className="px-4 py-2 rounded-md text-sm border">
               Abbrechen
             </button>
           </div>
         </div>
       )}
+
+      {betrachter && <Bildbetrachter bilder={betrachter.bilder} start={betrachter.index} onSchliessen={() => setBetrachter(null)} />}
 
       {ladend ? (
         <p className="text-sm text-gray-400">Lade Neuigkeiten…</p>
@@ -10675,6 +11263,20 @@ function News({ profil }) {
                   <p className="text-sm text-gray-600 mt-2 whitespace-pre-wrap">
                     <TextMitLinks text={b.inhalt} />
                   </p>
+                  {Array.isArray(b.bilder) && b.bilder.length > 0 && (
+                    <div className={`mt-3 grid gap-2 ${b.bilder.length === 1 ? "grid-cols-1" : "grid-cols-2 sm:grid-cols-3"}`}>
+                      {b.bilder.map((url, i) => (
+                        <button
+                          key={url}
+                          onClick={() => setBetrachter({ bilder: b.bilder, index: i })}
+                          className="block overflow-hidden rounded-md bg-gray-100"
+                          aria-label="Bild vergrößern"
+                        >
+                          <img src={url} alt="" loading="lazy" className={`w-full object-cover ${b.bilder.length === 1 ? "max-h-80" : "h-32 sm:h-36"}`} />
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })}
