@@ -9551,7 +9551,7 @@ function Turniere({ profil }) {
 
   const [form, setForm] = useState({
     titel: "", beschreibung: "", datum: "", typ: "einzel", system: "schweizer_system",
-    saetzeProSpiel: 5, poolA: [], poolB: [], mitUmfrage: true, mitKalender: true, mitRueckspiel: false,
+    saetzeProSpiel: 5, runden: "", poolA: [], poolB: [], mitUmfrage: true, mitKalender: true, mitRueckspiel: false,
   });
   const [fehler, setFehler] = useState(null);
   const [speichernLadend, setSpeichernLadend] = useState(false);
@@ -9597,6 +9597,8 @@ function Turniere({ profil }) {
         doppel_pool_a: form.typ === "doppel" ? form.poolA : null,
         doppel_pool_b: form.typ === "doppel" ? form.poolB : null,
         mit_rueckspiel: form.typ === "doppel" || form.system === "rundenturnier" ? form.mitRueckspiel : false,
+        // Die Rundenzahl wird nur mitgeschickt, wenn eine festgelegt wurde — ohne sie geht es auch ohne die Datenbankänderung
+        ...(form.typ === "einzel" && form.system === "schweizer_system" && Number(form.runden) >= 1 ? { runden_gesamt: Math.floor(Number(form.runden)) } : {}),
         erstellt_von: profil.id,
       })
       .select()
@@ -9604,7 +9606,7 @@ function Turniere({ profil }) {
 
     if (error) {
       setSpeichernLadend(false);
-      return setFehler(error.message);
+      return setFehler(`${error.message}${/runden_gesamt/.test(error.message) ? " — bitte zuerst turnier-runden.sql ausführen." : ""}`);
     }
 
     const updates = {};
@@ -9644,7 +9646,7 @@ function Turniere({ profil }) {
 
     setSpeichernLadend(false);
     setFormOffen(false);
-    setForm({ titel: "", beschreibung: "", datum: "", typ: "einzel", system: "schweizer_system", saetzeProSpiel: 5, poolA: [], poolB: [], mitUmfrage: true, mitKalender: true, mitRueckspiel: false });
+    setForm({ titel: "", beschreibung: "", datum: "", typ: "einzel", system: "schweizer_system", saetzeProSpiel: 5, runden: "", poolA: [], poolB: [], mitUmfrage: true, mitKalender: true, mitRueckspiel: false });
     laden();
   }
 
@@ -9740,6 +9742,18 @@ function Turniere({ profil }) {
                 </select>
               </div>
 
+              {form.typ === "einzel" && form.system === "schweizer_system" && (
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">Anzahl Runden (optional)</label>
+                  <input
+                    type="number" inputMode="numeric" min={1} max={20} placeholder="offen — die Leitung beendet das Turnier selbst"
+                    value={form.runden} onChange={(e) => setForm({ ...form, runden: e.target.value })}
+                    className="w-full border rounded-md px-3 py-2 text-sm"
+                  />
+                  <p className="text-[11px] text-gray-400 mt-1">Nach der letzten Runde endet das Turnier von selbst und die Auswertung erscheint. Üblich sind 4 bis 6 Runden; mehr als Teilnehmer minus 1 sind ohne Wiederholungen nicht möglich.</p>
+                </div>
+              )}
+
               {(form.typ === "doppel" || form.system === "rundenturnier") && (
                 <label className="flex items-center gap-2 text-sm">
                   <input type="checkbox" checked={form.mitRueckspiel} onChange={(e) => setForm({ ...form, mitRueckspiel: e.target.checked })} />
@@ -9812,7 +9826,14 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
   const [mitVerknuepfungenLoeschen, setMitVerknuepfungenLoeschen] = useState(true);
   const [druckRunde, setDruckRunde] = useState(null);
 
-  const darf = darfTurniereVerwalten(profil) && turnier?.status !== "abgeschlossen";
+  // Festgelegte Rundenzahl (optional). Ist die letzte Runde komplett gespielt — oder bei "Jeder gegen Jeden" alles gespielt —,
+  // ist das Turnier zu Ende: die Leitung schließt es von selbst ab, und alle sehen sofort die Auswertung.
+  const rundenGesamt = turnier?.runden_gesamt ? Number(turnier.runden_gesamt) : null;
+  const letzteRundeErreicht = Boolean(rundenGesamt) && (turnier?.aktuelle_runde || 0) >= rundenGesamt;
+  const turnierZuEnde = turnier?.status === "laufend" && spiele.length > 0 && spiele.every((sp) => sp.gespielt) &&
+    (turnier.system === "rundenturnier" || letzteRundeErreicht);
+  const beendet = turnier?.status === "abgeschlossen" || turnierZuEnde;
+  const darf = darfTurniereVerwalten(profil) && !beendet;
 
   async function laden(still = false) {
     if (!still) setLadend(true);
@@ -9869,6 +9890,10 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
     return () => clearInterval(uhr);
   }, [turnier?.status, turnierId]);
 
+  useEffect(() => {
+    if (turnierZuEnde && darfTurniereVerwalten(profil)) turnierAbschliessen();
+  }, [turnierZuEnde]);
+
   const spielerNamen = {};
   alleSpieler.forEach((s) => { spielerNamen[s.id] = `${s.vorname} ${s.nachname}`; });
 
@@ -9924,7 +9949,7 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
     setFehler(null);
     setBearbeitenForm({
       titel: turnier.titel ?? "", beschreibung: turnier.beschreibung ?? "", datum: turnier.datum ?? "",
-      saetzeProSpiel: turnier.saetze_pro_spiel, system: turnier.system, mitRueckspiel: Boolean(turnier.mit_rueckspiel),
+      saetzeProSpiel: turnier.saetze_pro_spiel, runden: turnier.runden_gesamt ?? "", system: turnier.system, mitRueckspiel: Boolean(turnier.mit_rueckspiel),
       poolA: turnier.doppel_pool_a ?? [], poolB: turnier.doppel_pool_b ?? [],
     });
   }
@@ -9952,11 +9977,19 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
       if (!doppel) werte.system = f.system;
       if (doppel) { werte.doppel_pool_a = f.poolA; werte.doppel_pool_b = f.poolB; }
     }
+    // Rundenzahl: auch nach dem Start änderbar, aber nicht unter die schon ausgeloste Runde
+    const systemJetzt = gestartet ? turnier.system : f.system;
+    if (!doppel && systemJetzt === "schweizer_system") {
+      const neu = f.runden === "" || f.runden == null ? null : Math.floor(Number(f.runden));
+      if (neu !== null && !(neu >= 1)) return setFehler("Die Rundenzahl muss mindestens 1 sein — oder das Feld leer lassen.");
+      if (neu !== null && neu < (turnier.aktuelle_runde || 0)) return setFehler(`Es ist schon Runde ${turnier.aktuelle_runde} ausgelost — weniger Runden sind nicht mehr möglich.`);
+      if (neu !== (turnier.runden_gesamt ?? null)) werte.runden_gesamt = neu;
+    }
     setAktionLadend(true);
     const { data, error } = await supabase.from("turniere").update(werte).eq("id", turnierId).select("id");
     if (error || !data?.length) {
       setAktionLadend(false);
-      return setFehler(`Die Änderungen konnten nicht gespeichert werden. ${error?.message ?? "Dafür fehlt die Berechtigung — bitte turniere-und-bilder.sql ausführen."}`);
+      return setFehler(`Die Änderungen konnten nicht gespeichert werden. ${error?.message ?? "Dafür fehlt die Berechtigung — bitte turniere-und-bilder.sql ausführen."}${/runden_gesamt/.test(error?.message ?? "") ? " Bitte zuerst turnier-runden.sql ausführen." : ""}`);
     }
     // Umfrage und Kalendertermin ziehen mit (nicht kritisch: schlägt das fehl, bleibt das Turnier trotzdem geändert)
     if (turnier.umfrage_id) {
@@ -10100,7 +10133,7 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
 
   async function turnierAbschliessen() {
     await supabase.from("turniere").update({ status: "abgeschlossen" }).eq("id", turnierId);
-    laden();
+    laden(true);
   }
 
   async function ergebnisSpeichern(spielId, saetzeArray) {
@@ -10123,7 +10156,7 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
   const rundenNummern = [...new Set(spiele.map((s) => s.runde))].sort((a, b) => a - b);
   const aktuelleRundeSpiele = spiele.filter((s) => s.runde === turnier.aktuelle_runde);
   const aktuelleRundeFertig = aktuelleRundeSpiele.length > 0 && aktuelleRundeSpiele.every((s) => s.gespielt);
-  const kannNaechsteRundeAuslosen = darf && !istDoppel && turnier.system === "schweizer_system" && (turnier.aktuelle_runde === 0 || aktuelleRundeFertig) && teilnehmer.length >= 2;
+  const kannNaechsteRundeAuslosen = darf && !istDoppel && turnier.system === "schweizer_system" && (turnier.aktuelle_runde === 0 || aktuelleRundeFertig) && !letzteRundeErreicht && teilnehmer.length >= 2;
 
   const tabelle = istDoppel ? berechneDoppelTabelle(paare.map((p) => ({ id: p.id, name: paarNamen[p.id] })), spiele) : berechneEinzelTabelle(teilnehmerIds, spiele, spielerNamen);
 
@@ -10161,6 +10194,7 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
           {istDoppel ? "Doppel" : turnier.system === "schweizer_system" ? "Einzel · Schweizer System" : "Einzel · Jeder gegen Jeden"}
           {turnier.datum ? ` · ${formatDatum(turnier.datum)}` : ""} · {mehrheitSaetze(turnier.saetze_pro_spiel)} Gewinnsätze
           {turnier.mit_rueckspiel ? " · Hin- und Rückspiel" : ""}
+          {rundenGesamt && !istDoppel ? ` · ${rundenGesamt} Runden${(turnier.aktuelle_runde || 0) > 0 && !beendet ? ` (jetzt Runde ${turnier.aktuelle_runde})` : ""}` : ""}
         </p>
         {darfTurniereVerwalten(profil) && (
           <div className="flex flex-wrap items-center gap-4 mt-3">
@@ -10207,6 +10241,16 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
               <label className="block text-xs text-gray-400 mb-1">Datum (optional)</label>
               <input type="date" style={{ width: "100%", minWidth: 0, maxWidth: "100%", boxSizing: "border-box", WebkitAppearance: "none", appearance: "none" }} value={bearbeitenForm.datum} onChange={(e) => setBearbeitenForm({ ...bearbeitenForm, datum: e.target.value })} className="w-full border rounded-md px-3 py-2 text-sm" />
             </div>
+            {!istDoppel && (gestartet ? turnier.system : bearbeitenForm.system) === "schweizer_system" && (
+              <div>
+                <label className="block text-xs text-gray-400 mb-1">Anzahl Runden (optional, leer = die Leitung beendet das Turnier selbst)</label>
+                <input
+                  type="number" inputMode="numeric" min={1} max={20}
+                  value={bearbeitenForm.runden ?? ""} onChange={(e) => setBearbeitenForm({ ...bearbeitenForm, runden: e.target.value })}
+                  className="w-full border rounded-md px-3 py-2 text-sm"
+                />
+              </div>
+            )}
             {!gestartet ? (
               <>
                 {!istDoppel && (
@@ -10342,10 +10386,16 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
         </p>
       )}
       {hinweise.map((h, i) => <p key={i} className="text-xs" style={{ color: COLORS.orangeDeep }}>{h}</p>)}
+      {rundenGesamt && !istDoppel && turnier.system === "schweizer_system" && turnier.status === "laufend" && letzteRundeErreicht && !beendet && (
+        <p className="text-xs text-gray-500">Das ist die letzte Runde ({rundenGesamt} von {rundenGesamt}). Sobald alle Ergebnisse eingetragen sind, endet das Turnier und die Auswertung erscheint.</p>
+      )}
+      {rundenGesamt && !istDoppel && turnier.system === "schweizer_system" && turnier.status === "anmeldung_offen" && teilnehmer.length > 1 && rundenGesamt > teilnehmer.length - 1 && (
+        <p className="text-xs" style={{ color: COLORS.orangeDeep }}>Bei {teilnehmer.length} Teilnehmern sind höchstens {teilnehmer.length - 1} Runden ohne Wiederholung möglich — du hast {rundenGesamt} eingestellt.</p>
+      )}
 
       {kannNaechsteRundeAuslosen && (
         <button onClick={naechsteRundeAuslosen} disabled={aktionLadend} className="w-full px-4 py-3 rounded-md text-white text-sm font-semibold" style={{ background: COLORS.orange, opacity: aktionLadend ? 0.6 : 1 }}>
-          {aktionLadend ? "Lose…" : `Runde ${(turnier.aktuelle_runde || 0) + 1} auslosen`}
+          {aktionLadend ? "Lose…" : `Runde ${(turnier.aktuelle_runde || 0) + 1}${rundenGesamt ? ` von ${rundenGesamt}` : ""} auslosen`}
         </button>
       )}
 
@@ -10388,9 +10438,30 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
           </div>
         )}
 
+        {beendet && tabelle.length > 0 && (
+          <div className="rounded-lg border-2 p-5 mb-4" style={{ borderColor: COLORS.orange, background: "#FFF8F1" }}>
+            <SectionLabel icon={Trophy}>Auswertung — Endstand</SectionLabel>
+            <div className="space-y-2">
+              {tabelle.slice(0, 3).map((r, i) => (
+                <div key={r.id} className="flex items-center gap-3">
+                  <span className="w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold text-white shrink-0" style={{ background: i === 0 ? COLORS.orange : i === 1 ? "#8A9A97" : "#B07A4A" }}>{i + 1}</span>
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold truncate" style={{ color: COLORS.anthracite }}>{r.name}</p>
+                    <p className="text-[11px] text-gray-500">{r.siege} Siege · {r.niederlagen} Niederlagen · Buchholz {r.buchholz ?? 0} · Sätze {r.saetzeFuer}:{r.saetzeGegen} · Punkte {r.ballFuer}:{r.ballGegen}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {tabelle.slice(0, 3).some((r, i) => i > 0 && vergleichRang(tabelle[i - 1], r) === 0) && (
+              <p className="text-xs mt-3" style={{ color: COLORS.orangeDeep }}>Mindestens zwei Plätze sind in Siegen, Buchholz, Sätzen und Punkten exakt gleich — hier entscheidet ein Stechen.</p>
+            )}
+            <p className="text-[11px] text-gray-400 mt-3">Gewertet wird nach Siegen, bei Gleichstand nach der Buchholz-Zahl (Summe der Siege aller Gegner), dann nach Satzdifferenz und zuletzt nach der Punktdifferenz. Die vollständige Tabelle steht darunter.</p>
+          </div>
+        )}
+
         {tabelle.length > 0 && tabelle.some((r) => r.siege > 0 || r.niederlagen > 0) && (
           <div className="bg-white rounded-lg border p-5 overflow-x-auto md:sticky md:top-4">
-            <SectionLabel icon={Trophy}>Tabelle {turnier.status !== "abgeschlossen" && <span className="text-xs font-normal text-gray-400">(live)</span>}</SectionLabel>
+            <SectionLabel icon={Trophy}>Tabelle {!beendet && <span className="text-xs font-normal text-gray-400">(live)</span>}</SectionLabel>
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-xs text-gray-400 border-b">
