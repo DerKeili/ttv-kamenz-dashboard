@@ -118,9 +118,11 @@ function istSatzGueltig(satz) {
   return Math.max(a, b) >= 11 && Math.abs(a - b) >= 2;
 }
 
-// Rangfolge im Vereinsturnier: erst die Spielgewinne, bei Gleichstand zählen die Sätze, danach die Punkte (Bälle)
+// Rangfolge im Vereinsturnier: erst die Spielgewinne, bei Gleichstand die Buchholz-Zahl (Summe der Siege aller bisherigen
+// Gegner), erst danach die Sätze und zuletzt die Punkte (Bälle)
 function vergleichRang(x, y) {
   return y.siege - x.siege ||
+    (y.buchholz ?? 0) - (x.buchholz ?? 0) ||
     (y.saetzeFuer - y.saetzeGegen) - (x.saetzeFuer - x.saetzeGegen) ||
     (y.ballFuer - y.ballGegen) - (x.ballFuer - x.ballGegen);
 }
@@ -134,7 +136,7 @@ function zufaelligMischen(liste) {
   return kopie;
 }
 
-// Wer in Siegen, Sätzen und Punkten exakt gleichauf liegt, wird untereinander ausgelost
+// Wer in Siegen, Buchholz, Sätzen und Punkten exakt gleichauf liegt, wird untereinander ausgelost
 function gleichstandMischen(rangliste) {
   const ergebnis = [];
   let gruppe = [];
@@ -222,7 +224,7 @@ function schweizerPaarung(rangliste, bereitsGespielt, bereitsFreilos, erstesRund
 function berechneEinzelTabelle(teilnehmerIds, spiele, spielerNamen) {
   const stats = {};
   teilnehmerIds.forEach((id) => {
-    stats[id] = { id, name: spielerNamen[id] ?? "?", siege: 0, niederlagen: 0, saetzeFuer: 0, saetzeGegen: 0, ballFuer: 0, ballGegen: 0, gegner: [] };
+    stats[id] = { id, name: spielerNamen[id] ?? "?", siege: 0, niederlagen: 0, saetzeFuer: 0, saetzeGegen: 0, ballFuer: 0, ballGegen: 0, gegner: [], buchholz: 0 };
   });
   spiele.filter((s) => s.gespielt).forEach((s) => {
     if (s.ist_freilos) {
@@ -239,23 +241,27 @@ function berechneEinzelTabelle(teilnehmerIds, spiele, spielerNamen) {
     a.gegner.push(s.spieler_b_id); b.gegner.push(s.spieler_a_id);
   });
   const liste = Object.values(stats);
-  // Rangfolge: Spielgewinne, bei Gleichstand Sätze, danach Punkte. Ein Freilos zählt als Spielgewinn ohne Sätze und Punkte.
+  // Buchholz-Zahl: Summe der Siege aller Gegner, gegen die der Spieler gespielt hat (ein Freilos hat keinen Gegner)
+  liste.forEach((st) => { st.buchholz = st.gegner.reduce((summe, g) => summe + (stats[g]?.siege ?? 0), 0); });
+  // Rangfolge: Spielgewinne, bei Gleichstand Buchholz, danach Sätze und Punkte. Ein Freilos zählt als Spielgewinn ohne Sätze und Punkte.
   liste.sort(vergleichRang);
   return liste;
 }
 
 function berechneDoppelTabelle(paare, spiele) {
   const stats = {};
-  paare.forEach((p) => { stats[p.id] = { id: p.id, name: p.name, siege: 0, niederlagen: 0, saetzeFuer: 0, saetzeGegen: 0, ballFuer: 0, ballGegen: 0 }; });
+  paare.forEach((p) => { stats[p.id] = { id: p.id, name: p.name, siege: 0, niederlagen: 0, saetzeFuer: 0, saetzeGegen: 0, ballFuer: 0, ballGegen: 0, gegner: [], buchholz: 0 }; });
   spiele.filter((s) => s.gespielt && !s.ist_freilos).forEach((s) => {
     const a = stats[s.paar_a_id], b = stats[s.paar_b_id];
     if (!a || !b) return;
+    a.gegner.push(s.paar_b_id); b.gegner.push(s.paar_a_id);
     a.saetzeFuer += s.saetze_a; a.saetzeGegen += s.saetze_b;
     b.saetzeFuer += s.saetze_b; b.saetzeGegen += s.saetze_a;
     (s.saetze || []).forEach((set) => { a.ballFuer += Number(set.a); a.ballGegen += Number(set.b); b.ballFuer += Number(set.b); b.ballGegen += Number(set.a); });
     if (s.saetze_a > s.saetze_b) { a.siege++; b.niederlagen++; } else { b.siege++; a.niederlagen++; }
   });
   const liste = Object.values(stats);
+  liste.forEach((st) => { st.buchholz = st.gegner.reduce((summe, g) => summe + (stats[g]?.siege ?? 0), 0); });
   liste.sort(vergleichRang);
   return liste;
 }
@@ -10391,6 +10397,7 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
                   <th className="py-2 pr-2">#</th>
                   <th className="py-2 pr-2">Name</th>
                   <th className="py-2 px-2 text-center">Siege</th>
+                  <th className="py-2 px-2 text-center" title="Buchholz-Zahl: Summe der Siege aller bisherigen Gegner">Buchholz</th>
                   <th className="py-2 px-2 text-center">Sätze</th>
                   <th className="py-2 px-2 text-center">Punkte</th>
                 </tr>
@@ -10401,6 +10408,7 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
                     <td className="py-2 pr-2 text-gray-400">{i + 1}</td>
                     <td className="py-2 pr-2 font-medium">{r.name}</td>
                     <td className="py-2 px-2 text-center">{r.siege}-{r.niederlagen}</td>
+                    <td className="py-2 px-2 text-center">{r.buchholz ?? 0}</td>
                     <td className="py-2 px-2 text-center">{r.saetzeFuer}:{r.saetzeGegen}</td>
                     <td className="py-2 px-2 text-center">{r.ballFuer}:{r.ballGegen}</td>
                   </tr>
