@@ -2018,12 +2018,42 @@ function Tabelle({ saison, profil }) {
   const [aktualisiertLadend, setAktualisiertLadend] = useState(false);
   const [status, setStatus] = useState(null);
   const [fehler, setFehler] = useState(null);
+  const [kader, setKader] = useState([]); // Spielerwerte aller Mannschaften (aus der XML-Schnittstelle)
+  const [gegnerIds, setGegnerIds] = useState([]);
+  const [offenTeam, setOffenTeam] = useState(null);
+  const [spielerLadend, setSpielerLadend] = useState(false);
+  const [spielerBericht, setSpielerBericht] = useState(null);
+  const [idText, setIdText] = useState("");
+  const [idsOffen, setIdsOffen] = useState(false);
+  const darfVerwalten = darfMannschaftVerwalten(profil, saison.mannschaft_id);
 
   async function laden(still = false) {
     if (!still) setLadend(true);
     const { data } = await supabase.from("tabelle").select("*").eq("saison_id", saison.id).order("platz");
     setZeilen(data ?? []);
     setLadend(false);
+    const [k, g] = await Promise.all([
+      supabase.from("team_spieler").select("*").eq("saison_id", saison.id).order("reihenfolge"),
+      supabase.from("gegner_teams").select("team, ttlive_team_id").eq("saison_id", saison.id),
+    ]);
+    setKader(k.data ?? []);
+    setGegnerIds(g.data ?? []);
+  }
+
+  // Spielerwerte (Einsätze, Paarkreuz-Bilanzen, LPZ) aller Mannschaften der Staffel aus der XML-Schnittstelle holen.
+  // Mit ids werden zuvor die Team-IDs der Gegner hinterlegt (Links oder Zahlen).
+  async function spielerAktualisieren(ids = null) {
+    setSpielerLadend(true);
+    setSpielerBericht(null);
+    const { data, error } = await supabase.functions.invoke("fetch-teamspieler", { body: { saisonId: saison.id, ...(ids ? { ids } : {}) } });
+    setSpielerLadend(false);
+    if (error || data?.error) {
+      setSpielerBericht({ fehler: await echteFehlermeldung(error, data) });
+      return;
+    }
+    setSpielerBericht(data);
+    if (ids) setIdText("");
+    laden(true);
   }
 
   async function aktualisieren({ automatisch = false } = {}) {
@@ -2111,23 +2141,169 @@ function Tabelle({ saison, profil }) {
               </tr>
             </thead>
             <tbody>
-              {zeilen.map((t) => (
-                <tr key={t.id} className="border-t" style={t.ist_eigenes_team ? { background: "#FCEEE7" } : {}}>
-                  <td className="p-3">{t.platz}</td>
-                  <td className="p-3 font-medium" style={t.ist_eigenes_team ? { color: COLORS.orangeDeep } : {}}>{t.team}</td>
-                  <td className="p-2 text-center tabular-nums">{t.st ?? "–"}</td>
-                  <td className="p-2 text-center tabular-nums whitespace-nowrap">
-                    {t.spiele_gewonnen != null ? `${t.spiele_gewonnen}:${t.spiele_verloren}` : t.spiele}
-                  </td>
-                  <td className="p-2 text-center font-semibold tabular-nums whitespace-nowrap">
-                    {t.punkte_plus != null ? `${t.punkte_plus}:${t.punkte_minus}` : t.punkte}
-                  </td>
-                </tr>
-              ))}
+              {zeilen.map((t) => {
+                const spieler = kader.filter((k) => k.mannschaft === t.team);
+                const offen = offenTeam === t.team;
+                const anzahlSpalten = 5;
+                return (
+                  <React.Fragment key={t.id}>
+                    <tr
+                      className="border-t cursor-pointer hover:bg-gray-50"
+                      style={t.ist_eigenes_team ? { background: "#FCEEE7" } : {}}
+                      onClick={() => setOffenTeam(offen ? null : t.team)}
+                      aria-expanded={offen}
+                    >
+                      <td className="p-3">{t.platz}</td>
+                      <td className="p-3 font-medium" style={t.ist_eigenes_team ? { color: COLORS.orangeDeep } : {}}>
+                        <span className="inline-flex items-center gap-1">
+                          {offen ? <ChevronDown size={14} className="text-gray-400" /> : <ChevronRight size={14} className="text-gray-400" />}
+                          {t.team}
+                        </span>
+                      </td>
+                      <td className="p-2 text-center tabular-nums">{t.st ?? "–"}</td>
+                      <td className="p-2 text-center tabular-nums whitespace-nowrap">
+                        {t.spiele_gewonnen != null ? `${t.spiele_gewonnen}:${t.spiele_verloren}` : t.spiele}
+                      </td>
+                      <td className="p-2 text-center font-semibold tabular-nums whitespace-nowrap">
+                        {t.punkte_plus != null ? `${t.punkte_plus}:${t.punkte_minus}` : t.punkte}
+                      </td>
+                    </tr>
+                    {offen && (
+                      <tr className="border-t bg-gray-50">
+                        <td colSpan={anzahlSpalten} className="p-0">
+                          <SpielerUebersicht spieler={spieler} team={t.team} hatId={gegnerIds.some((g) => g.team === t.team) || Boolean(t.ist_eigenes_team)} darfVerwalten={darfVerwalten} />
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>
       )}
+
+      {zeilen.length > 0 && (
+        <p className="text-xs text-gray-400">Tippe auf eine Mannschaft, um ihre Spieler mit allen Werten zu sehen.</p>
+      )}
+
+      {darfVerwalten && zeilen.length > 0 && (
+        <div className="bg-white rounded-lg border p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <p className="text-sm font-semibold" style={{ color: COLORS.petrolDark }}>Spielerwerte der Mannschaften</p>
+            <button
+              onClick={() => spielerAktualisieren()}
+              disabled={spielerLadend}
+              className="px-3 py-1 rounded-md text-white text-xs font-semibold"
+              style={{ background: COLORS.orange, opacity: spielerLadend ? 0.6 : 1 }}
+            >
+              {spielerLadend ? "Lädt…" : "Spielerwerte aktualisieren"}
+            </button>
+          </div>
+          <p className="text-xs text-gray-500">
+            Die Werte kommen aus der XML-Schnittstelle von TischtennisLive. Dafür braucht jede Mannschaft ihre Team-ID.
+            {" "}Hinterlegt: {zeilen.filter((t) => t.ist_eigenes_team || gegnerIds.some((g) => g.team === t.team)).length} von {zeilen.length}.
+          </p>
+          <button className="text-xs underline" style={{ color: COLORS.petrol }} onClick={() => setIdsOffen(!idsOffen)}>
+            {idsOffen ? "Team-IDs der Gegner schließen" : "Team-IDs der Gegner eintragen"}
+          </button>
+          {idsOffen && (
+            <div className="space-y-2">
+              <p className="text-xs text-gray-500">
+                Auf tischtennislive.de die Mannschaft des Gegners öffnen und den Link (oder nur die Zahl nach „L3P=“) hier einfügen — eine pro Zeile. Die App erkennt selbst, zu welcher Mannschaft die ID gehört, und meldet es dir zurück.
+              </p>
+              <textarea
+                value={idText}
+                onChange={(e) => setIdText(e.target.value)}
+                rows={4}
+                className="w-full border rounded-md p-2 text-xs"
+                placeholder={"137490\nhttps://bautzen.tischtennislive.de/?L1=Public&L2=Verein&L3=Mannschaften&L3P=137491"}
+              />
+              <button
+                onClick={() => spielerAktualisieren(idText.split(/[\n,;\s]+/).map((x) => x.trim()).filter(Boolean))}
+                disabled={spielerLadend || !idText.trim()}
+                className="px-3 py-1 rounded-md text-white text-xs font-semibold"
+                style={{ background: COLORS.petrol, opacity: spielerLadend || !idText.trim() ? 0.6 : 1 }}
+              >
+                IDs speichern und abrufen
+              </button>
+            </div>
+          )}
+          {spielerBericht?.fehler && <p className="text-xs" style={{ color: COLORS.orangeDeep }}>{spielerBericht.fehler}</p>}
+          {spielerBericht && !spielerBericht.fehler && (
+            <div className="text-xs space-y-0.5">
+              <p style={{ color: COLORS.petrol }}><span className="font-bold">✓</span> {spielerBericht.anzahl ?? 0} Mannschaft(en) aktualisiert.</p>
+              {(spielerBericht.zugeordnet ?? []).map((z, i) => (
+                <p key={i} className={z.status === "ok" ? "text-gray-600" : ""} style={z.status === "ok" ? {} : { color: COLORS.orangeDeep }}>
+                  {z.id ?? z.eingabe}: {z.mannschaft ? `${z.mannschaft} — ` : ""}{z.status === "ok" ? "zugeordnet" : z.status}
+                </p>
+              ))}
+              {(spielerBericht.mannschaften ?? []).filter((m) => m.status !== "ok").map((m) => (
+                <p key={m.team} style={{ color: COLORS.orangeDeep }}>{m.team}: {m.status}</p>
+              ))}
+              {(spielerBericht.fehlendeIds ?? []).length > 0 && (
+                <p className="text-gray-500">Noch ohne Team-ID: {spielerBericht.fehlendeIds.join(", ")}</p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Spieler einer Mannschaft mit allen Werten aus der XML-Schnittstelle (Position, Einsätze, Paarkreuz-Bilanzen, Gesamtbilanz, LPZ)
+function SpielerUebersicht({ spieler, team, hatId, darfVerwalten }) {
+  if (spieler.length === 0) {
+    return (
+      <p className="text-xs text-gray-500 p-3">
+        {hatId
+          ? "Für diese Mannschaft liegen noch keine Spielerwerte vor."
+          : darfVerwalten
+            ? "Für diese Mannschaft ist noch keine Team-ID hinterlegt — unten bei „Team-IDs der Gegner eintragen“ ergänzen."
+            : "Für diese Mannschaft liegen noch keine Spielerwerte vor."}
+      </p>
+    );
+  }
+  const paarkreuz = ["pk1", "pk2", "pk3", "pk4"].filter((k) => spieler.some((s) => s[k]));
+  const stand = spieler.map((s) => s.aktualisiert_am).filter(Boolean).sort().pop();
+  const runde = spieler[0]?.runde;
+  return (
+    <div className="p-2 space-y-1">
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs">
+          <thead>
+            <tr className="text-left text-gray-500">
+              <th className="p-1.5 font-medium">Pos.</th>
+              <th className="p-1.5 font-medium">Spieler</th>
+              <th className="p-1.5 font-medium text-center">Einsätze</th>
+              {paarkreuz.map((k) => <th key={k} className="p-1.5 font-medium text-center">{k.toUpperCase()}</th>)}
+              <th className="p-1.5 font-medium text-center">Bilanz</th>
+              <th className="p-1.5 font-medium text-center">LPZ</th>
+            </tr>
+          </thead>
+          <tbody>
+            {spieler.map((s) => (
+              <tr key={`${s.position}-${s.name}`} className="border-t">
+                <td className="p-1.5 whitespace-nowrap">{s.position || "–"}</td>
+                <td className="p-1.5 font-medium">
+                  {s.name}
+                  {s.attribut && <span className="ml-1 text-gray-400 font-normal">({s.attribut})</span>}
+                </td>
+                <td className="p-1.5 text-center tabular-nums">{s.einsaetze ?? "–"}</td>
+                {paarkreuz.map((k) => <td key={k} className="p-1.5 text-center tabular-nums whitespace-nowrap">{s[k] ?? "–"}</td>)}
+                <td className="p-1.5 text-center tabular-nums whitespace-nowrap">
+                  {s.gesamt_plus != null ? `${s.gesamt_plus}:${s.gesamt_minus ?? 0}` : "–"}
+                </td>
+                <td className="p-1.5 text-center font-semibold tabular-nums">{s.lpz ?? "–"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="text-[11px] text-gray-400">
+        {team} · {runde === 2 ? "Rückrunde" : "Vorrunde"}{stand ? ` · Stand ${new Date(stand).toLocaleString("de-DE")}` : ""} · Quelle: TischtennisLive (XML)
+      </p>
     </div>
   );
 }
@@ -3978,6 +4154,411 @@ function Spielerplanung({ saison, profil, onOeffneUmfragen, zielVerlegungSpielId
   );
 }
 
+/* ---------- Spielbögen (PDF des Verbands) ----------
+   Der offizielle Spielbericht wird im Browser aus dem PDF gelesen (pdf.js), geprüft
+   (Summen von Punkten, Sätzen und Bällen müssen stimmen) und als Tabelle gespeichert. */
+
+/* Spielbogen-Auswertung: liest den "Spielbericht" (PUNKTMANNSCHAFTSSPIEL) des Kreisfachverbands als Text.
+   Eingabe sind Textzeilen, in denen die Spalten des Bogens an derselben Stelle stehen (wie bei pdftotext -layout).
+   Dieselbe Datei wird in der App und für den Sammelimport aus der ZIP benutzt. */
+
+function zeilenAusPdfItems(items, zeichenBreite = 4.6) {
+  const reihen = [];
+  for (const it of items) {
+    const str = it.str;
+    if (!str || !str.trim()) continue;
+    const x = it.transform[4];
+    const y = it.transform[5];
+    let reihe = reihen.find((r) => Math.abs(r.y - y) <= 3.5);
+    if (!reihe) { reihe = { y, teile: [] }; reihen.push(reihe); }
+    reihe.teile.push({ x, str, breite: it.width ?? str.length * zeichenBreite });
+  }
+  reihen.sort((a, b) => b.y - a.y);
+  return reihen.map((r) => {
+    r.teile.sort((a, b) => a.x - b.x);
+    let zeile = "";
+    let letztesEnde = null;
+    for (const t of r.teile) {
+      let spalte = Math.round(t.x / zeichenBreite);
+      if (spalte <= zeile.length) {
+        const luecke = letztesEnde === null ? 1 : t.x - letztesEnde;
+        spalte = zeile.length + (luecke > 1.2 && zeile.length > 0 ? 1 : 0);
+      }
+      zeile += " ".repeat(Math.max(0, spalte - zeile.length)) + t.str;
+      letztesEnde = t.x + t.breite;
+    }
+    return zeile;
+  });
+}
+
+function sbSpielzeitAusDatum(iso) {
+  const [j, m] = iso.split("-").map(Number);
+  const start = m >= 7 ? j : j - 1;
+  return `${start}/${String((start + 1) % 100).padStart(2, "0")}`;
+}
+
+function sbPaar(t) {
+  const m = String(t ?? "").match(/^(\d+):(\d+)$/);
+  return m ? [Number(m[1]), Number(m[2])] : null;
+}
+
+
+// Einzel- und Doppelspiele der Tabelle unter "Nr Mannschaft A … Nr Mannschaft B …"
+function tabelleLesen(zeilen, tabKopf) {
+  const nrB = zeilen[tabKopf].indexOf("Nr", zeilen[tabKopf].indexOf("Nr") + 2);
+  const partien = [];
+  let nichtGespielt = 0;
+  const unbekannt = [];
+  for (let i = tabKopf + 1; i < zeilen.length; i++) {
+    const z = zeilen[i];
+    if (/Unterschriften unter dem Spielbericht|Bestätigung des Online-Berichtes|tischtennislive\.de/.test(z)) break;
+    if (!z.trim()) continue;
+    let linkeSeite, label2, rest, label1;
+    const alt = z.match(/^\s*([DE]\d)\s+(\S.*?)\s{2,}([DE]\d)\s+(\S.*)$/);
+    if (alt) {
+      label1 = alt[1]; linkeSeite = alt[2].trim(); label2 = alt[3]; rest = alt[4];
+    } else if (nrB > 0) {
+      const ml = z.substring(0, nrB).match(/^\s*([DE]\d)\s+(\S.*?)\s*$/);
+      const mr = z.substring(nrB).match(/^\s*([DE]\d)\s+(\S.*)$/);
+      if (!ml || !mr) { unbekannt.push(z.trim()); continue; }
+      label1 = ml[1]; linkeSeite = ml[2].trim(); label2 = mr[1]; rest = mr[2];
+    } else { unbekannt.push(z.trim()); continue; }
+    const schnitt = rest.search(/\s\d+:\d+(\s|$)|\s{2,}:\s/);
+    const nameB = (schnitt >= 0 ? rest.substring(0, schnitt) : rest).trim();
+    const werte = (schnitt >= 0 ? rest.substring(schnitt) : "").trim().split(/\s+/).filter((t) => /^\d+:\d+$/.test(t));
+    if (werte.length < 2) { nichtGespielt++; continue; }
+    const pkt = sbPaar(werte[werte.length - 1]);
+    const satz = sbPaar(werte[werte.length - 2]);
+    const saetze = werte.slice(0, -2).map(sbPaar).filter(Boolean);
+    partien.push({
+      art: label1[0] === "D" ? "doppel" : "einzel",
+      nr_heim: label1, nr_gast: label2,
+      heim: linkeSeite, gast: nameB,
+      saetze,
+      satz_heim: satz[0], satz_gast: satz[1],
+      pkt_heim: pkt[0], pkt_gast: pkt[1],
+    });
+  }
+  return { partien, nichtGespielt, unbekannt };
+}
+
+// Gegenprobe: stimmen die Summen unter dem Bogen mit den gelesenen Spielen überein?
+function summenPruefen(partien, punkt, satzSumme, ball) {
+  const eigene = {
+    punkt: [partien.reduce((a, p) => a + p.pkt_heim, 0), partien.reduce((a, p) => a + p.pkt_gast, 0)],
+    satz: [partien.reduce((a, p) => a + p.satz_heim, 0), partien.reduce((a, p) => a + p.satz_gast, 0)],
+    ball: [0, 0],
+  };
+  for (const p of partien) for (const s of p.saetze) { eigene.ball[0] += s[0]; eigene.ball[1] += s[1]; }
+  const stimmt = (a, b) => !b || (a[0] === b[0] && a[1] === b[1]);
+  const geprueft = stimmt(eigene.punkt, punkt) && stimmt(eigene.satz, satzSumme) && stimmt(eigene.ball, ball);
+  const meldung = geprueft ? null
+    : `Summen passen nicht: gelesen Punkte ${eigene.punkt.join(":")} / Sätze ${eigene.satz.join(":")} / Bälle ${eigene.ball.join(":")}; Bogen sagt ${punkt?.join(":")} / ${satzSumme?.join(":")} / ${ball?.join(":")}.`;
+  return { eigene, geprueft, meldung };
+}
+
+// Ausdruck der Spielbericht-Seite von TischtennisLive
+function parseSpielbogenWeb(zeilen, kopf) {
+  const meldungen = [];
+  const mk = zeilen[kopf].match(/^\s*A\s{2,}(.+?)\s{2,}B\s{2,}(.+?)(?:\s{2,}Spielnummer.*)?$/);
+  if (!mk) return { ok: false, fehler: "Die Mannschaftsnamen konnten nicht gelesen werden." };
+  const heim = mk[1].trim();
+  const gast = mk[2].trim();
+  const vorKopf = zeilen.slice(0, kopf).map((z) => z.trim()).filter(Boolean);
+  const klasse = (vorKopf.find((z) => /Kreis|Liga|Klasse/i.test(z)) ?? "").replace(/\s{2,}.*$/, "") || null;
+  const nummerZeile = zeilen.slice(kopf, kopf + 4).join("\n");
+  const spielnummer = nummerZeile.match(/\b([A-Z]{2}\d{4})\b/)?.[1] ?? null;
+  const datumText = nummerZeile.match(/(\d{2}\.\d{2}\.\d{4})/)?.[1] ?? null;
+  if (!spielnummer || !datumText) return { ok: false, fehler: "Spielnummer oder Datum fehlen im Bogen." };
+  const [tt, mm, jjjj] = datumText.split(".");
+  const datum = `${jjjj}-${mm}-${tt}`;
+  const tabKopf = zeilen.findIndex((z, i) => i > kopf && /^\s*Nr\s+Mannschaft A/.test(z));
+  if (tabKopf < 0) return { ok: false, fehler: "Die Tabelle der Einzelspiele wurde nicht gefunden." };
+
+  const aufstellung = { heim: [], gast: [] };
+  const doppel = { heim: {}, gast: {} };
+  let system = null;
+  for (let i = kopf + 1; i < tabKopf; i++) {
+    const z = zeilen[i];
+    let m = z.match(/^\s*(\d)\s+(\S.*?)\s+\d{3,6}\s+(\d)\s+(\S.*?)\s+\d{3,6}(?:\s+(\S.*))?$/);
+    if (m) {
+      aufstellung.heim[Number(m[1]) - 1] = m[2].trim();
+      aufstellung.gast[Number(m[3]) - 1] = m[4].trim();
+      if (m[5] && /^\d+er\b/.test(m[5].trim())) system = m[5].trim();
+      continue;
+    }
+    m = z.match(/^\s*D(\d)\s+(\S.*?)\s+\/\s+(\S.*?)\s{2,}D(\d)\s+(\S.*?)\s+\/\s+(\S.*?)\s*$/);
+    if (m) { doppel.heim["D" + m[1]] = [m[2].trim(), m[3].trim()]; doppel.gast["D" + m[4]] = [m[5].trim(), m[6].trim()]; }
+  }
+  aufstellung.heim = aufstellung.heim.filter(Boolean);
+  aufstellung.gast = aufstellung.gast.filter(Boolean);
+
+  const { partien, nichtGespielt, unbekannt } = tabelleLesen(zeilen, tabKopf);
+  if (unbekannt.length) meldungen.push(`Unlesbare Zeilen in der Tabelle: ${unbekannt.slice(0, 3).join(" | ")}`);
+
+  const kopfSummen = zeilen.findIndex((z) => /Bälle\s+Sätze\s+Punkte/.test(z));
+  let ball = null, satzSumme = null, punkt = null;
+  if (kopfSummen >= 0) {
+    const m = (zeilen.slice(kopfSummen + 1, kopfSummen + 3).join(" ")).match(/(\d+)\s*:\s*(\d+)\s+(\d+)\s*:\s*(\d+)\s+(\d+)\s*:\s*(\d+)/);
+    if (m) { ball = [Number(m[1]), Number(m[2])]; satzSumme = [Number(m[3]), Number(m[4])]; punkt = [Number(m[5]), Number(m[6])]; }
+  }
+  const { eigene, geprueft, meldung } = summenPruefen(partien, punkt, satzSumme, ball);
+  if (meldung) meldungen.push(meldung);
+  if (partien.length === 0) meldungen.push("Keine Spiele gefunden.");
+
+  const text = zeilen.join("\n");
+  let umgewertet = null;
+  const mu = text.match(/umgewertet[\s\S]{0,80}?Ergebnis:\s*(\d+):(\d+)\s*\((\d+):(\d+)\s*Sätze\)/);
+  if (mu) umgewertet = { punkte: [Number(mu[1]), Number(mu[2])], saetze: [Number(mu[3]), Number(mu[4])] };
+  else if (/umgewertet/i.test(text)) umgewertet = { punkte: null, saetze: null };
+
+  return {
+    ok: partien.length > 0,
+    geprueft: geprueft && partien.length > 0,
+    meldungen,
+    bogen: {
+      spielnummer, datum, spielzeit: sbSpielzeitAusDatum(datum), runde: Number(mm) >= 7 ? 1 : 2,
+      beginn: null, ende: null, klasse, ort: null, system,
+      heim, gast,
+      punkte_heim: punkt ? punkt[0] : eigene.punkt[0], punkte_gast: punkt ? punkt[1] : eigene.punkt[1],
+      saetze_heim: satzSumme ? satzSumme[0] : eigene.satz[0], saetze_gast: satzSumme ? satzSumme[1] : eigene.satz[1],
+      baelle_heim: ball ? ball[0] : eigene.ball[0], baelle_gast: ball ? ball[1] : eigene.ball[1],
+      aufstellung, doppel, partien, nicht_gespielt: nichtGespielt,
+      umgewertet,
+    },
+  };
+}
+
+function parseSpielbogen(zeilen) {
+  const meldungen = [];
+  const kopf = zeilen.findIndex((z) => /^\s*A\s{2,}\S.*\sB\s{2,}\S/.test(z));
+  if (kopf < 0 || !zeilen.some((z) => /PUNKTMANNSCHAFTSSPIEL/i.test(z))) {
+    return { ok: false, fehler: "Das ist kein Spielbogen des Verbands (Kopfzeile „A … B …“ nicht gefunden)." };
+  }
+  const kz = zeilen[kopf];
+  // Ausdruck von der Webseite des Verbands (TischtennisLive): andere Anordnung, gleiche Inhalte
+  const webDruck = /\sB\s{2,}.+\s{2,}Spielnummer/.test(kz) || zeilen.some((z) => /tischtennislive\.de.*L3=Spielbericht/.test(z));
+  if (webDruck) {
+    const web = parseSpielbogenWeb(zeilen, kopf);
+    if (web.ok) return web;
+    // Die Bögen vom Verband tragen am Fuß manchmal ebenfalls die Webadresse — dann gilt das Standardlayout
+    if (/Nr\s+Mannschaft A/.test(zeilen.join("\n"))) return web;
+  }
+  const mk = kz.match(/^\s*A\s{2,}(.+?)\s{2,}B\s{2,}(.+?)(?:\s{2,}(\S.*))?$/);
+  if (!mk) return { ok: false, fehler: "Die Mannschaftsnamen konnten nicht gelesen werden." };
+  const heim = mk[1].trim();
+  const gast = mk[2].trim();
+  const klasse = (mk[3] ?? "").trim() || null;
+  const bIdx = (/\sB\s{2,}\S/.exec(kz)?.index ?? 0) + 1;
+
+  const metaZeile = zeilen.find((z) => /Spielnummer/.test(z)) ?? "";
+  const metaIdx = metaZeile.indexOf("Spielnummer") >= 0 ? metaZeile.indexOf("Spielnummer") : 10000;
+  const feld = (muster) => { for (const z of zeilen) { const m = z.match(muster); if (m) return m[1]; } return null; };
+
+  const spielnummer = feld(/Spielnummer\s+(\S+)/);
+  const datumText = feld(/Datum\s+(\d{2}\.\d{2}\.\d{4})/);
+  if (!spielnummer || !datumText) return { ok: false, fehler: "Spielnummer oder Datum fehlen im Bogen." };
+  const [tt, mm, jjjj] = datumText.split(".");
+  const datum = `${jjjj}-${mm}-${tt}`;
+  const beginn = feld(/Spielstart\s+(\d{1,2}:\d{2})/);
+  const ende = feld(/Spielende\s+(\d{1,2}:\d{2})/);
+
+  const rechtsNach = (stichwort) => {
+    const i = zeilen.findIndex((z) => z.includes(stichwort));
+    if (i < 0) return null;
+    const spalte = zeilen[i].indexOf(stichwort);
+    const text = (zeilen[i + 1] ?? "").substring(spalte).trim();
+    return text && !/^(Spielsystem|VMM|Einh|Zähl|Banden|Spielstart|Spielende)/.test(text) ? text : null;
+  };
+  const ort = rechtsNach("Austragungsort");
+  const system = rechtsNach("Spielsystem");
+
+  // Aufstellung und Doppelpaarungen
+  const ersatz = zeilen.findIndex((z, i) => i > kopf && /Ersatzspieler \/ Liga/.test(z));
+  const tabKopf = zeilen.findIndex((z, i) => i > kopf && /^\s*Nr\s+Mannschaft A/.test(z));
+  if (tabKopf < 0) return { ok: false, fehler: "Die Tabelle der Einzelspiele wurde nicht gefunden." };
+  const aufstellungEnde = ersatz > kopf ? ersatz : tabKopf;
+  const aufstellung = { heim: [], gast: [] };
+  const doppel = { heim: {}, gast: {} };
+  let aktuellA = null;
+  let aktuellB = null;
+  for (let i = kopf + 1; i < aufstellungEnde; i++) {
+    const L = zeilen[i].substring(0, bIdx);
+    const R = zeilen[i].substring(bIdx, metaIdx);
+    const sp = (teil, seite, aktuell) => {
+      let m = teil.match(/^\s*([1-9])\s+(\S.*?)(?:\s{2,}\d+)?\s*$/);
+      if (m) { aufstellung[seite][Number(m[1]) - 1] = m[2].trim(); return null; }
+      m = teil.match(/^\s*D(\d)\s+(\S.*?)\s*$/);
+      if (m) { const p = { nr: "D" + m[1], spieler: [m[2].trim()] }; doppel[seite]["D" + m[1]] = p.spieler; return p; }
+      if (/^\s*D\d\s*$/.test(teil)) return null; // leere Doppelzeile (nicht besetzt)
+      m = teil.match(/^\s{2,}(\S.*?)\s*$/);
+      if (m && aktuell) { aktuell.spieler.push(m[1].trim()); }
+      return aktuell;
+    };
+    aktuellA = sp(L, "heim", aktuellA);
+    aktuellB = sp(R, "gast", aktuellB);
+  }
+  aufstellung.heim = aufstellung.heim.filter(Boolean);
+  aufstellung.gast = aufstellung.gast.filter(Boolean);
+
+  // Einzel und Doppel
+  const { partien, nichtGespielt, unbekannt } = tabelleLesen(zeilen, tabKopf);
+  if (unbekannt.length) meldungen.push(`Unlesbare Zeilen in der Tabelle: ${unbekannt.slice(0, 3).join(" | ")}`);
+
+  const summen = (muster) => { const m = zeilen.map((z) => z.match(muster)).find(Boolean); return m ? [Number(m[1]), Number(m[2])] : null; };
+  const ball = summen(/\bBall\s+(\d+)\s*:\s*(\d+)/);
+  const satzSumme = summen(/\bSatz\s+(\d+)\s*:\s*(\d+)/);
+  const punkt = summen(/\bPunkt\s+(\d+)\s*:\s*(\d+)/);
+
+  const { eigene, geprueft, meldung } = summenPruefen(partien, punkt, satzSumme, ball);
+  if (meldung) meldungen.push(meldung);
+
+  // Kampflos: eine Mannschaft ist nicht angetreten, es gibt keine Spiele
+  const kampflosSeite = partien.length > 0 ? null
+    : aufstellung.heim.some((n) => /^Kampflos/i.test(n)) ? "heim"
+    : aufstellung.gast.some((n) => /^Kampflos/i.test(n)) ? "gast" : null;
+  if (partien.length === 0 && !kampflosSeite) meldungen.push("Keine Spiele gefunden.");
+
+  return {
+    ok: partien.length > 0 || Boolean(kampflosSeite),
+    geprueft: geprueft && (partien.length > 0 || Boolean(kampflosSeite)),
+    meldungen,
+    bogen: {
+      kampflos: kampflosSeite,
+      spielnummer, datum, spielzeit: sbSpielzeitAusDatum(datum),
+      runde: Number(mm) >= 7 ? 1 : 2,
+      beginn, ende, klasse, ort, system,
+      heim, gast,
+      punkte_heim: punkt ? punkt[0] : eigene.punkt[0], punkte_gast: punkt ? punkt[1] : eigene.punkt[1],
+      saetze_heim: satzSumme ? satzSumme[0] : eigene.satz[0], saetze_gast: satzSumme ? satzSumme[1] : eigene.satz[1],
+      baelle_heim: ball ? ball[0] : eigene.ball[0], baelle_gast: ball ? ball[1] : eigene.ball[1],
+      aufstellung, doppel, partien, nicht_gespielt: nichtGespielt,
+    },
+  };
+}
+
+
+
+
+const PDFJS_BASIS = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/";
+let pdfJsVersprechen = null;
+
+// Der PDF-Leser wird erst geladen, wenn tatsächlich ein Bogen hochgeladen wird
+function pdfJsLaden() {
+  if (pdfJsVersprechen) return pdfJsVersprechen;
+  pdfJsVersprechen = new Promise((ok, fehl) => {
+    if (window.pdfjsLib) return ok(window.pdfjsLib);
+    const skript = document.createElement("script");
+    skript.src = PDFJS_BASIS + "pdf.min.js";
+    skript.async = true;
+    skript.onload = () => {
+      const lib = window.pdfjsLib;
+      if (!lib) { pdfJsVersprechen = null; return fehl(new Error("Der PDF-Leser ist nicht verfügbar.")); }
+      // Der Hintergrundprozess liegt auf einer fremden Adresse und wird deshalb über einen kleinen Umweg gestartet
+      const blob = new Blob([`importScripts("${PDFJS_BASIS}pdf.worker.min.js");`], { type: "text/javascript" });
+      lib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(blob);
+      ok(lib);
+    };
+    skript.onerror = () => { pdfJsVersprechen = null; fehl(new Error("Der PDF-Leser konnte nicht geladen werden — bitte die Internetverbindung prüfen.")); };
+    document.head.appendChild(skript);
+  });
+  return pdfJsVersprechen;
+}
+
+async function pdfZeilenLesen(datei) {
+  const lib = await pdfJsLaden();
+  const puffer = await datei.arrayBuffer();
+  const doc = await lib.getDocument({ data: new Uint8Array(puffer) }).promise;
+  let zeilen = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const seite = await doc.getPage(i);
+    const inhalt = await seite.getTextContent();
+    zeilen = zeilen.concat(zeilenAusPdfItems(inhalt.items), [""]);
+  }
+  return zeilen;
+}
+
+// Kompaktes Speicherformat (gleich wie beim Import aus der ZIP)
+function bogenKompakt(b) {
+  return {
+    v: 1,
+    klasse: b.klasse, ort: b.ort, system: b.system, beginn: b.beginn, ende: b.ende,
+    saetze: [b.saetze_heim, b.saetze_gast], baelle: [b.baelle_heim, b.baelle_gast],
+    kampflos: b.kampflos || undefined,
+    umgewertet: b.umgewertet || undefined,
+    // Spiel: [Art, Nr Heim, Nr Gast, Name Heim, Name Gast, "11:4 11:7", Sätze Heim, Sätze Gast, Punkt Heim, Punkt Gast]
+    p: b.partien.map((q) => [q.art === "doppel" ? "D" : "E", q.nr_heim, q.nr_gast, q.heim, q.gast,
+      q.saetze.map((x) => x.join(":")).join(" "), q.satz_heim, q.satz_gast, q.pkt_heim, q.pkt_gast]),
+  };
+}
+
+// Gespeicherter Bogen -> Format der Anzeige "Spielbericht"
+function bogenAlsAnzeige(zeile) {
+  const d = zeile?.daten ?? {};
+  const p = Array.isArray(d.p) ? d.p : [];
+  const nummer = (t) => Number(String(t ?? "").replace(/\D/g, ""));
+  const aufstellung = (seite) => {
+    const m = new Map();
+    for (const x of p) {
+      if (x[0] !== "E") continue;
+      const n = nummer(x[seite === "heim" ? 1 : 2]);
+      const name = x[seite === "heim" ? 3 : 4];
+      if (n && name && !m.has(n)) m.set(n, name);
+    }
+    return [...m.entries()].sort((a, b) => a[0] - b[0]).map(([n, name]) => ({ pos: n, name }));
+  };
+  const doppel = (seite) => {
+    const m = new Map();
+    for (const x of p) {
+      if (x[0] !== "D") continue;
+      const label = x[seite === "heim" ? 1 : 2];
+      const name = x[seite === "heim" ? 3 : 4];
+      if (label && name && !m.has(label)) m.set(label, name);
+    }
+    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([pos, name]) => ({ pos, name }));
+  };
+  return {
+    aufstellung: { heim: aufstellung("heim"), gast: aufstellung("gast") },
+    doppel: { heim: doppel("heim"), gast: doppel("gast") },
+    spiele: p.map((x) => ({
+      nrHeim: x[1], nrGast: x[2], spielerHeim: x[3], spielerGast: x[4],
+      saetze: String(x[5] ?? "").split(" ").filter(Boolean),
+      satz: `${x[6]}:${x[7]}`,
+      gewonnen: x[8] > x[9],
+    })),
+    summe: {
+      punkte: zeile.punkte_heim != null ? `${zeile.punkte_heim}:${zeile.punkte_gast}` : null,
+      saetze: Array.isArray(d.saetze) && d.saetze[0] != null ? d.saetze.join(":") : null,
+      baelle: Array.isArray(d.baelle) && d.baelle[0] != null ? d.baelle.join(":") : null,
+    },
+  };
+}
+
+// Ordnet die Spielbögen den Spielen des Spielplans zu: erst über die Spielnummer, sonst über Spielzeit,
+// Heim- und Gastmannschaft. Jeder Bogen wird nur einem Spiel zugeordnet.
+function bogenZuordnung(spiele, boegen) {
+  const ergebnis = new Map();
+  const frei = new Set(boegen.map((b) => b.id));
+  const nr = (t) => String(t ?? "").replace(/\s+/g, "").toUpperCase();
+  const zeit = (spiel) => (spiel.datum ? sbSpielzeitAusDatum(String(spiel.datum).slice(0, 10)) : null);
+  const tag = (t) => new Date(String(t).slice(0, 10)).getTime();
+
+  for (const s of spiele) {
+    if (!s.spielnummer) continue;
+    // Hin- und Rückspiel tragen dieselbe Spielnummer — deshalb muss auch die Heimmannschaft stimmen
+    const b = boegen.find((x) => frei.has(x.id) && nr(x.spielnummer) === nr(s.spielnummer) && x.spielzeit === zeit(s) && mannschaftPasst(x.heim, s.heimteam));
+    if (b) { ergebnis.set(s.id, b); frei.delete(b.id); }
+  }
+  for (const s of spiele) {
+    if (ergebnis.has(s.id)) continue;
+    const kandidaten = boegen
+      .filter((x) => frei.has(x.id) && x.spielzeit === zeit(s) && mannschaftPasst(x.heim, s.heimteam) && mannschaftPasst(x.gast, s.gastteam))
+      .sort((a, b) => Math.abs(tag(a.datum) - tag(s.datum)) - Math.abs(tag(b.datum) - tag(s.datum)));
+    if (kandidaten[0]) { ergebnis.set(s.id, kandidaten[0]); frei.delete(kandidaten[0].id); }
+  }
+  return ergebnis;
+}
+
 /* ---------- Ergebnisse ---------- */
 
 function Ergebnisse({ saison, profil }) {
@@ -3997,9 +4578,101 @@ function Ergebnisse({ saison, profil }) {
   const [berichtLadendId, setBerichtLadendId] = useState(null);
   const [berichtFehler, setBerichtFehler] = useState({});
 
+  // Hochgeladene bzw. importierte Spielbögen des Verbands (ohne die Einzelspiele; die werden beim Aufklappen geholt)
+  const [boegen, setBoegen] = useState([]);
+  const [alleSpiele, setAlleSpiele] = useState([]);
+  const [bogenDetails, setBogenDetails] = useState({});
+  const [upload, setUpload] = useState(null); // { laeuft, zeilen: [{ datei, ok, text }] }
+  const [eigenerVerbandsname, setEigenerVerbandsname] = useState(null);
+  const darfHochladen = darfMannschaftVerwalten(profil, saison.mannschaft_id);
+  const zuordnung = bogenZuordnung(alleSpiele, boegen);
+
+  async function boegenLaden() {
+    const [b, sp, m] = await Promise.all([
+      supabase.from("spielboegen")
+        .select("id, spielzeit, runde, spielnummer, datum, heim, gast, punkte_heim, punkte_gast, pdf_url, pdf_name, quelle")
+        .eq("mannschaft_id", String(saison.mannschaft_id)).order("datum"),
+      supabase.from("verbands_spiele").select("id, heimteam, gastteam, datum, runde, spielnummer").eq("saison_id", saison.id),
+      supabase.from("mannschaften").select("verband_name").eq("id", saison.mannschaft_id).maybeSingle(),
+    ]);
+    setBoegen(b.data ?? []);
+    setAlleSpiele(sp.data ?? []);
+    setEigenerVerbandsname(m.data?.verband_name ?? null);
+  }
+
+  async function bogenDetailsLaden(bogen) {
+    if (bogenDetails[bogen.id]) return;
+    const { data } = await supabase.from("spielboegen").select("*").eq("id", bogen.id).maybeSingle();
+    if (data) setBogenDetails((alt) => ({ ...alt, [bogen.id]: data }));
+  }
+
+  // Eine oder mehrere PDF-Dateien lesen, prüfen und speichern
+  async function boegenHochladen(dateien) {
+    const liste = Array.from(dateien ?? []);
+    if (liste.length === 0) return;
+    const zeilen = [];
+    setUpload({ laeuft: true, zeilen });
+    for (const datei of liste) {
+      const melde = (ok, text) => { zeilen.push({ datei: datei.name, ok, text }); setUpload({ laeuft: true, zeilen: [...zeilen] }); };
+      try {
+        if (!/\.pdf$/i.test(datei.name) && datei.type !== "application/pdf") { melde(false, "Das ist keine PDF-Datei."); continue; }
+        if (datei.size > 5 * 1024 * 1024) { melde(false, "Die Datei ist größer als 5 MB."); continue; }
+        const lesen = parseSpielbogen(await pdfZeilenLesen(datei));
+        if (!lesen.ok) { melde(false, lesen.fehler || (lesen.meldungen ?? []).join(" ") || "Der Bogen konnte nicht gelesen werden."); continue; }
+        if (!lesen.geprueft) { melde(false, `Die Summen stimmen nicht überein, deshalb wurde nichts gespeichert. ${(lesen.meldungen ?? []).join(" ")}`); continue; }
+        const b = lesen.bogen;
+        const unserName = eigenerVerbandsname || "TTV 97 Kamenz";
+        const heimIstUnser = mannschaftPasst(b.heim, unserName);
+        const gastIstUnser = mannschaftPasst(b.gast, unserName);
+        if (!heimIstUnser && !gastIstUnser) { melde(false, `Der Bogen (${b.heim} – ${b.gast}) gehört nicht zu dieser Mannschaft (${unserName}).`); continue; }
+
+        const mid = String(saison.mannschaft_id);
+        const vorhanden = boegen.find((x) => x.spielzeit === b.spielzeit && nrGleich(x.spielnummer, b.spielnummer) && x.heim === b.heim);
+        const pfad = `${mid}/${b.spielzeit.replace("/", "-")}/${b.spielnummer.replace(/[^A-Za-z0-9]/g, "")}-${Date.now()}.pdf`;
+        const { error: eUp } = await supabase.storage.from("spielboegen").upload(pfad, datei, { contentType: "application/pdf", upsert: false });
+        if (eUp) { melde(false, `Die PDF-Datei konnte nicht abgelegt werden: ${eUp.message}`); continue; }
+        const { data: { publicUrl } } = supabase.storage.from("spielboegen").getPublicUrl(pfad);
+
+        const { error: eDb } = await supabase.from("spielboegen").upsert({
+          mannschaft_id: mid, spielzeit: b.spielzeit, runde: b.runde, spielnummer: b.spielnummer, datum: b.datum,
+          heim: b.heim, gast: b.gast,
+          punkte_heim: b.kampflos ? null : b.punkte_heim, punkte_gast: b.kampflos ? null : b.punkte_gast,
+          daten: bogenKompakt(b), pdf_url: publicUrl, pdf_name: datei.name, quelle: "upload", hochgeladen_von: profil.id,
+        }, { onConflict: "mannschaft_id,spielzeit,spielnummer,heim" });
+        if (eDb) {
+          await supabase.storage.from("spielboegen").remove([pfad]);
+          melde(false, `Der Bogen konnte nicht gespeichert werden: ${eDb.message}`);
+          continue;
+        }
+        // Eine früher hochgeladene Datei für dasselbe Spiel wird ersetzt
+        const alt = vorhanden?.pdf_url?.split("/spielboegen/")[1];
+        if (alt) await supabase.storage.from("spielboegen").remove([decodeURIComponent(alt.split("?")[0])]);
+        melde(true, `${b.heim} – ${b.gast}, ${formatDatum(b.datum)}: ${b.kampflos ? "kampflos" : `${b.punkte_heim}:${b.punkte_gast}`}${vorhanden ? " (ersetzt)" : ""}`);
+      } catch (e) {
+        melde(false, String(e?.message ?? e));
+      }
+    }
+    setUpload({ laeuft: false, zeilen: [...zeilen] });
+    setBogenDetails({});
+    await boegenLaden();
+  }
+
+  async function bogenLoeschen(bogen) {
+    if (!window.confirm("Diesen Spielbogen wirklich löschen?")) return;
+    const { error } = await supabase.from("spielboegen").delete().eq("id", bogen.id);
+    if (error) { setFehler(`Der Bogen konnte nicht gelöscht werden: ${error.message}`); return; }
+    const alt = bogen.pdf_url?.split("/spielboegen/")[1];
+    if (alt) await supabase.storage.from("spielboegen").remove([decodeURIComponent(alt.split("?")[0])]);
+    setOffenerBericht(null);
+    setBogenDetails({});
+    await boegenLaden();
+  }
+
   async function berichtUmschalten(spiel) {
     if (offenerBericht === spiel.id) return setOffenerBericht(null);
     setOffenerBericht(spiel.id);
+    const bogen = zuordnung.get(spiel.id);
+    if (bogen) { bogenDetailsLaden(bogen); return; }
     if (berichte[spiel.id] || berichtLadendId === spiel.id) return;
 
     setBerichtLadendId(spiel.id);
@@ -4020,6 +4693,7 @@ function Ergebnisse({ saison, profil }) {
     const { data } = await supabase.from("verbands_spiele").select("*").eq("saison_id", saison.id).eq("runde", runde).order("datum");
     setSpiele(nachTermin(data));
     setLadend(false);
+    boegenLaden();
   }
 
   async function aktualisieren({ automatisch = false } = {}) {
@@ -4050,14 +4724,17 @@ function Ergebnisse({ saison, profil }) {
   }, [saison, runde]);
 
   function ergebnisInfo(spiel) {
-    if (!spiel.ergebnis) return { text: "noch nicht gespielt", ton: "offen" };
-    const teile = spiel.ergebnis.split(":").map((t) => parseInt(t.trim(), 10));
-    if (teile.length !== 2 || teile.some(isNaN)) return { text: spiel.ergebnis, ton: "offen" };
+    // Fehlt das Ergebnis im Spielplan, aber der Spielbogen liegt vor, gilt das Ergebnis aus dem Bogen
+    const bogen = zuordnung.get(spiel.id);
+    const ergebnisText = spiel.ergebnis || (bogen && bogen.punkte_heim != null ? `${bogen.punkte_heim}:${bogen.punkte_gast}` : null);
+    if (!ergebnisText) return { text: "noch nicht gespielt", ton: "offen" };
+    const teile = ergebnisText.split(":").map((t) => parseInt(t.trim(), 10));
+    if (teile.length !== 2 || teile.some(isNaN)) return { text: ergebnisText, ton: "offen" };
     const [heimPunkte, gastPunkte] = teile;
     const eigenePunkte = spiel.ist_heimspiel ? heimPunkte : gastPunkte;
     const gegnerPunkte = spiel.ist_heimspiel ? gastPunkte : heimPunkte;
     const ton = eigenePunkte > gegnerPunkte ? "sieg" : eigenePunkte < gegnerPunkte ? "niederlage" : "unentschieden";
-    return { text: spiel.ergebnis, ton };
+    return { text: ergebnisText, ton };
   }
 
   const tonFarben = {
@@ -4107,6 +4784,41 @@ function Ergebnisse({ saison, profil }) {
       </div>
       {fehler && <p className="text-xs" style={{ color: COLORS.orangeDeep }}>{fehler}</p>}
 
+      {darfHochladen && (
+        <div className="bg-white rounded-lg border p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <p className="text-sm font-semibold" style={{ color: COLORS.petrolDark }}>Spielbericht hochladen</p>
+            <label
+              className="px-3 py-1.5 rounded-md text-white text-xs font-semibold cursor-pointer"
+              style={{ background: COLORS.orange, opacity: upload?.laeuft ? 0.6 : 1 }}
+            >
+              {upload?.laeuft ? "Lese Bögen…" : "PDF auswählen"}
+              <input
+                type="file"
+                accept="application/pdf,.pdf"
+                multiple
+                className="hidden"
+                disabled={Boolean(upload?.laeuft)}
+                onChange={(e) => { boegenHochladen(e.target.files); e.target.value = ""; }}
+              />
+            </label>
+          </div>
+          <p className="text-xs text-gray-500">
+            Den Spielbericht (PDF) vom Verband hier hochladen — mehrere Dateien auf einmal sind möglich. Die App liest Aufstellung, Spiele und Sätze aus und prüft die Summen.
+            Das Spiel wird automatisch zugeordnet; der Bericht erscheint beim Aufklappen des Spiels.
+          </p>
+          {upload && upload.zeilen.length > 0 && (
+            <div className="text-xs space-y-0.5">
+              {upload.zeilen.map((z, i) => (
+                <p key={i} style={{ color: z.ok ? COLORS.petrol : COLORS.orangeDeep }}>
+                  {z.ok ? "✓" : "✗"} {z.datei}: {z.text}
+                </p>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {ladend ? (
         <Leerzustand text="Lade Ergebnisse…" />
       ) : spiele.length === 0 ? (
@@ -4115,7 +4827,8 @@ function Ergebnisse({ saison, profil }) {
         <div className="bg-white rounded-lg border divide-y">
           {spiele.map((s) => {
             const info = ergebnisInfo(s);
-            const gespielt = info.ton !== "offen" && Boolean(s.bericht_url);
+            const bogen = zuordnung.get(s.id);
+            const gespielt = (info.ton !== "offen" && Boolean(s.bericht_url)) || Boolean(bogen);
             const offen = offenerBericht === s.id;
             return (
               <div key={s.id}>
@@ -4159,14 +4872,25 @@ function Ergebnisse({ saison, profil }) {
 
               {offen && (
                 <div className="px-4 pb-4 -mt-1">
-                  {berichtLadendId === s.id ? (
+                  {bogen ? (
+                    bogenDetails[bogen.id] ? (
+                      <SpielbogenAnsicht
+                        bogen={bogenDetails[bogen.id]}
+                        spiel={s}
+                        darfLoeschen={darfHochladen}
+                        onLoeschen={() => bogenLoeschen(bogen)}
+                      />
+                    ) : (
+                      <p className="text-xs text-gray-400">Lade Spielbericht…</p>
+                    )
+                  ) : berichtLadendId === s.id ? (
                     <p className="text-xs text-gray-400">Lade Spielbericht…</p>
                   ) : berichtFehler[s.id] ? (
                     <p className="text-xs" style={{ color: COLORS.orangeDeep }}>{berichtFehler[s.id]}</p>
                   ) : berichte[s.id] ? (
                     <Spielbericht daten={berichte[s.id]} spiel={s} />
                   ) : null}
-                  {s.bericht_url && (
+                  {!bogen && s.bericht_url && (
                     <a
                       href={s.bericht_url}
                       target="_blank"
@@ -4185,6 +4909,61 @@ function Ergebnisse({ saison, profil }) {
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+function nrGleich(a, b) {
+  const n = (t) => String(t ?? "").replace(/\s+/g, "").toUpperCase();
+  return n(a) === n(b);
+}
+
+// Kopfzeile mit den Eckdaten des Bogens, darunter dieselbe Anzeige wie beim Bericht vom Verband
+function SpielbogenAnsicht({ bogen, spiel, darfLoeschen, onLoeschen }) {
+  const d = bogen.daten ?? {};
+  const zeit = d.beginn ? `${d.beginn}${d.ende ? `–${d.ende}` : ""} Uhr` : null;
+  const eckdaten = [
+    bogen.spielnummer ? `Spielnummer ${bogen.spielnummer}` : null,
+    bogen.datum ? formatDatum(bogen.datum) : null,
+    zeit,
+    d.ort,
+    d.system,
+  ].filter(Boolean).join(" · ");
+  const kampflosText = d.kampflos
+    ? `Das Spiel wurde kampflos gewertet (${d.kampflos === "heim" ? bogen.heim : bogen.gast} ist nicht angetreten).`
+    : null;
+  const umwertung = d.umgewertet
+    ? `Das Spielergebnis wurde umgewertet${d.umgewertet.punkte ? `: ${d.umgewertet.punkte.join(":")}${d.umgewertet.saetze ? ` (${d.umgewertet.saetze.join(":")} Sätze)` : ""}` : ""}.`
+    : null;
+  return (
+    <div className="space-y-2">
+      <p className="text-[11px] text-gray-500">{eckdaten}</p>
+      {kampflosText && <p className="text-xs" style={{ color: COLORS.orangeDeep }}>{kampflosText}</p>}
+      {umwertung && <p className="text-xs" style={{ color: COLORS.orangeDeep }}>{umwertung}</p>}
+      {Array.isArray(d.p) && d.p.length > 0 && <Spielbericht daten={bogenAlsAnzeige(bogen)} spiel={spiel} />}
+      <div className="flex items-center gap-4 flex-wrap">
+        {bogen.pdf_url && (
+          <a
+            href={bogen.pdf_url}
+            target="_blank"
+            rel="noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="text-xs underline inline-flex items-center gap-1"
+            style={{ color: COLORS.petrol }}
+          >
+            <FileText size={12} /> Spielbogen als PDF öffnen
+          </a>
+        )}
+        {darfLoeschen && (
+          <button
+            onClick={(e) => { e.stopPropagation(); onLoeschen(); }}
+            className="text-xs underline"
+            style={{ color: COLORS.orangeDeep }}
+          >
+            Bogen löschen
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -4943,10 +5722,18 @@ function Kalender({ profil }) {
   // Termine des laufenden Jahres und der Zukunft stehen offen, ältere wandern
   // nach Jahr gruppiert in aufklappbare Abschnitte — sonst wird die Liste mit
   // jeder Saison länger, ohne dass etwas verlorengehen soll.
+  // Reihenfolge: zuerst, was ansteht (der nächste Termin ganz oben), danach das
+  // Vergangene — das jüngste zuerst. Ein mehrtägiger Termin, der gerade läuft,
+  // zählt noch als anstehend.
   const aktuellesJahr = new Date().getFullYear();
+  const jetztMs = Date.now();
+  const beginnMs = (e) => new Date(e.datum).getTime();
+  const endeMs = (e) => new Date(e.datum_ende ?? e.datum).getTime();
   const jahrVon = (e) => new Date(e.datum).getFullYear();
-  const aktuelle = ereignisse.filter((e) => jahrVon(e) >= aktuellesJahr);
-  const archiv = ereignisse.filter((e) => jahrVon(e) < aktuellesJahr);
+  const kommende = ereignisse.filter((e) => endeMs(e) >= jetztMs).sort((a, b) => beginnMs(a) - beginnMs(b));
+  const vergangene = ereignisse.filter((e) => endeMs(e) < jetztMs).sort((a, b) => beginnMs(b) - beginnMs(a));
+  const aktuelleVergangene = vergangene.filter((e) => jahrVon(e) >= aktuellesJahr);
+  const archiv = vergangene.filter((e) => jahrVon(e) < aktuellesJahr);
   const archivJahre = [...new Set(archiv.map(jahrVon))].sort((a, b) => b - a);
 
 
@@ -5088,12 +5875,22 @@ function Kalender({ profil }) {
         <Leerzustand text="Noch keine Termine eingetragen." />
       ) : (
         <>
-          {aktuelle.length > 0 ? (
+          <p className="text-[11px] uppercase tracking-wide text-gray-400 px-1">Anstehend</p>
+          {kommende.length > 0 ? (
             <div className="bg-white rounded-lg border divide-y">
-              {aktuelle.map(ereignisZeile)}
+              {kommende.map(ereignisZeile)}
             </div>
           ) : (
-            <Leerzustand text={`Für ${aktuellesJahr} sind keine Termine eingetragen.`} />
+            <Leerzustand text="Keine anstehenden Termine." />
+          )}
+
+          {aktuelleVergangene.length > 0 && (
+            <>
+              <p className="text-[11px] uppercase tracking-wide text-gray-400 px-1 pt-2">Bereits vorbei · {aktuellesJahr}</p>
+              <div className="bg-white rounded-lg border divide-y">
+                {aktuelleVergangene.map(ereignisZeile)}
+              </div>
+            </>
           )}
 
           {archivJahre.map((jahr) => {
@@ -6383,6 +7180,9 @@ function Umfragen({ profil, zielUmfrageId }) {
   const [spielerListe, setSpielerListe] = useState([]);
   const [mannschaften, setMannschaften] = useState([]);
   const [ladend, setLadend] = useState(true);
+  const [schreibschutzAus, setSchreibschutzAus] = useState(false);
+  const schreibschutzTimer = useRef(null);
+  const [antwortFehler, setAntwortFehler] = useState(null);
 
   const [form, setForm] = useState({
     titel: "", beschreibung: "", optionen: ["", ""], mehrfachauswahl: false, anonym: false,
@@ -6431,19 +7231,63 @@ function Umfragen({ profil, zielUmfrageId }) {
     if (element) element.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [zielUmfrageId, ladend]);
 
-  async function abstimmen(umfrageId, mehrfachauswahl, gewaehlt) {
+  // Der Schreibschutz gilt für den Administrator: Antworten anderer lassen sich erst ändern, wenn er
+  // ihn aufgehoben hat — wie in der Spielerplanung. Nach fünf Minuten greift er von selbst wieder.
+  const SCHREIBSCHUTZ_DAUER_MS = 5 * 60 * 1000;
+  function schreibschutzZeitVerlaengern() {
+    if (schreibschutzTimer.current) clearTimeout(schreibschutzTimer.current);
+    schreibschutzTimer.current = setTimeout(() => setSchreibschutzAus(false), SCHREIBSCHUTZ_DAUER_MS);
+  }
+  function schreibschutzUmschalten() {
+    if (schreibschutzAus) {
+      if (schreibschutzTimer.current) clearTimeout(schreibschutzTimer.current);
+      setSchreibschutzAus(false);
+      return;
+    }
+    setSchreibschutzAus(true);
+    schreibschutzZeitVerlaengern();
+  }
+  useEffect(() => () => { if (schreibschutzTimer.current) clearTimeout(schreibschutzTimer.current); }, []);
+
+  // Gibt zurück, ob gespeichert wurde. Ändern darf jeder seine eigene Antwort; für andere nur der
+  // Administrator bei aufgehobenem Schreibschutz.
+  async function antwortSetzen(umfrageId, spielerId, gewaehlt) {
+    setAntwortFehler(null);
+    const fremd = spielerId !== profil.id;
+    if (fremd && !(profil.ist_admin && schreibschutzAus)) {
+      setAntwortFehler("Antworten anderer lassen sich nur ändern, wenn der Schreibschutz aufgehoben ist.");
+      return false;
+    }
+    if (!gewaehlt || gewaehlt.length === 0) return false;
     const umfrage = umfragen.find((u) => u.id === umfrageId);
-    // Sagt jemand bei einer Aushilfe-Anfrage zu, erfährt die Mannschaftsführung davon sofort
-    if (umfrage?.art === "aushilfe" && istZusage({ ausgewaehlte_optionen: gewaehlt }, umfrage)) {
+    const bisher = (antwortenNachUmfrage[umfrageId] ?? []).find((a) => a.spieler_id === spielerId);
+    // Sagt jemand bei einer Aushilfe-Anfrage zu, erfährt die Mannschaftsführung davon sofort — aber nur
+    // beim ersten Mal. Wer seine Zusage später nur anders begründet oder bestätigt, löst keine zweite Mail aus.
+    const warZusage = bisher ? istZusage(bisher, umfrage) : false;
+    if (!fremd && umfrage?.art === "aushilfe" && !warZusage && istZusage({ ausgewaehlte_optionen: gewaehlt }, umfrage)) {
       supabase.functions.invoke("notify-aushilfe", {
         body: { art: "zusage", spielId: umfrage.bezug_spiel_id, spielerId: profil.id, umfrageId },
       }); // bewusst nicht awaited
     }
-    await supabase.from("umfrage_antworten").upsert(
-      { umfrage_id: umfrageId, spieler_id: profil.id, ausgewaehlte_optionen: gewaehlt, beantwortet_am: new Date().toISOString() },
+    const { error } = await supabase.from("umfrage_antworten").upsert(
+      { umfrage_id: umfrageId, spieler_id: spielerId, ausgewaehlte_optionen: gewaehlt, beantwortet_am: new Date().toISOString() },
       { onConflict: "umfrage_id,spieler_id" }
     );
-    laden();
+    if (error) {
+      setAntwortFehler(
+        fremd
+          ? `Die Antwort konnte nicht geändert werden: ${error.message} (Falls das an den Rechten liegt: bitte das SQL „umfrage-antworten-aendern.sql“ ausführen.)`
+          : `Die Antwort konnte nicht gespeichert werden: ${error.message}`
+      );
+      return false;
+    }
+    if (fremd) schreibschutzZeitVerlaengern();
+    await laden(true);
+    return true;
+  }
+
+  async function abstimmen(umfrageId, mehrfachauswahl, gewaehlt) {
+    return antwortSetzen(umfrageId, profil.id, gewaehlt);
   }
 
   // Aus einer Verlegungs-Umfrage heraus einen Termin verbindlich ansetzen.
@@ -6778,6 +7622,31 @@ function Umfragen({ profil, zielUmfrageId }) {
 
   return (
     <div className="space-y-4 max-w-2xl">
+      {profil.ist_admin && umfragen.length > 0 && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg border"
+          style={{ background: schreibschutzAus ? "#FBE2DA" : COLORS.paper }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {schreibschutzAus ? <Unlock size={15} style={{ color: COLORS.orangeDeep }} /> : <Lock size={15} className="text-gray-400" />}
+            <p className="text-xs" style={{ color: schreibschutzAus ? COLORS.orangeDeep : "#6b7280" }}>
+              {schreibschutzAus
+                ? "Schreibschutz aufgehoben — du kannst jetzt die Antworten der Spieler ändern (nicht bei anonymen Umfragen)."
+                : "Schreibschutz aktiv — du kannst nur deine eigene Antwort ändern."}
+            </p>
+          </div>
+          <button
+            onClick={schreibschutzUmschalten}
+            className="text-xs px-3 py-1.5 rounded-md font-semibold shrink-0"
+            style={schreibschutzAus
+              ? { background: COLORS.orangeDeep, color: "white" }
+              : { border: `1px solid ${COLORS.petrol}`, color: COLORS.petrol }}
+          >
+            {schreibschutzAus ? "Wieder sperren" : "Schreibschutz aufheben"}
+          </button>
+        </div>
+      )}
+      {antwortFehler && <p className="text-xs" style={{ color: COLORS.orangeDeep }}>{antwortFehler}</p>}
       {(profil.ist_admin || istTeamLeiter(profil)) && (
         <div className="bg-white rounded-lg border p-5">
           <SectionLabel icon={Vote}>Neue Umfrage erstellen</SectionLabel>
@@ -6942,6 +7811,8 @@ function Umfragen({ profil, zielUmfrageId }) {
               spielerListe={spielerListe}
               hervorgehoben={u.id === zielUmfrageId}
               onAbstimmen={(gewaehlt) => abstimmen(u.id, u.mehrfachauswahl, gewaehlt)}
+              schreibschutzAus={schreibschutzAus}
+              onAntwortAendern={(spielerId, gewaehlt) => antwortSetzen(u.id, spielerId, gewaehlt)}
               onBeenden={() => beenden(u.id)}
               onSpeichern={(werte) => umfrageSpeichern(u.id, werte)}
               onLoeschen={() => loeschen(u.id)}
@@ -6967,13 +7838,16 @@ function terminAusOption(option) {
   return `${jahr}-${monat}-${tag}`;
 }
 
-function UmfrageKarte({ umfrage, antworten, zielAnzahl, zielIds = [], profil, spielerListe, hervorgehoben, onAbstimmen, onBeenden, onLoeschen, onTerminAnsetzen, onSpeichern, aushilfen = [], onAushilfeUmschalten, einplanenLaeuft = null, onAnfrageAbschliessen, abschlussLaeuft = false }) {
+function UmfrageKarte({ umfrage, antworten, zielAnzahl, zielIds = [], profil, spielerListe, hervorgehoben, onAbstimmen, schreibschutzAus = false, onAntwortAendern, onBeenden, onLoeschen, onTerminAnsetzen, onSpeichern, aushilfen = [], onAushilfeUmschalten, einplanenLaeuft = null, onAnfrageAbschliessen, abschlussLaeuft = false }) {
   const eigeneAntwort = antworten.find((a) => a.spieler_id === profil.id);
   const [auswahl, setAuswahl] = useState(eigeneAntwort?.ausgewaehlte_optionen ?? []);
   const [loeschenBestaetigen, setLoeschenBestaetigen] = useState(false);
   const [bearbeiten, setBearbeiten] = useState(false);
   const [entwurf, setEntwurf] = useState({ titel: "", beschreibung: "", endetAm: "" });
   const [speichertGerade, setSpeichertGerade] = useState(false);
+  const [aendern, setAendern] = useState(false); // eigene Antwort wird gerade geändert
+  const [abstimmenLaeuft, setAbstimmenLaeuft] = useState(false);
+  const [fremdLaeuft, setFremdLaeuft] = useState(null); // spielerId, dessen Antwort gerade gespeichert wird
 
   const zeitAbgelaufen = Boolean(umfrage.endet_am) && new Date(umfrage.endet_am) <= new Date();
   // Beendet erst, wenn wirklich JEDER Angefragte geantwortet hat — geprüft Person für
@@ -6985,7 +7859,33 @@ function UmfrageKarte({ umfrage, antworten, zielAnzahl, zielIds = [], profil, sp
     : zielAnzahl > 0 && antworten.length >= zielAnzahl;
   const istBeendet = zeitAbgelaufen || alleAbgestimmt;
 
-  const zeigeErgebnis = istBeendet || Boolean(eigeneAntwort);
+  const zeigeErgebnis = (istBeendet || Boolean(eigeneAntwort)) && !aendern;
+  // Die eigene Antwort lässt sich ändern, solange die Frist nicht abgelaufen ist
+  const kannAendern = Boolean(eigeneAntwort) && !zeitAbgelaufen;
+  // Der Administrator darf bei aufgehobenem Schreibschutz die Antworten der anderen ändern — bei anonymen
+  // Umfragen nicht, denn dort ist nicht sichtbar, wer wie geantwortet hat
+  const adminBearbeitet = Boolean(profil.ist_admin) && schreibschutzAus && !umfrage.anonym && !zeitAbgelaufen;
+
+  async function abschicken() {
+    setAbstimmenLaeuft(true);
+    const ok = await onAbstimmen(auswahl);
+    setAbstimmenLaeuft(false);
+    if (ok !== false) setAendern(false);
+  }
+
+  async function fremdeAntwortSetzen(spielerId, index, aktuelle) {
+    const ausgewaehlt = aktuelle ?? [];
+    let neu;
+    if (umfrage.mehrfachauswahl) {
+      neu = ausgewaehlt.includes(index) ? ausgewaehlt.filter((i) => i !== index) : [...ausgewaehlt, index];
+      if (neu.length === 0) return; // eine Antwort ohne Auswahl gibt es nicht
+    } else {
+      neu = [index];
+    }
+    setFremdLaeuft(spielerId);
+    await onAntwortAendern?.(spielerId, neu);
+    setFremdLaeuft(null);
+  }
 
   function toggle(index) {
     if (umfrage.mehrfachauswahl) {
@@ -7227,6 +8127,56 @@ function UmfrageKarte({ umfrage, antworten, zielAnzahl, zielIds = [], profil, sp
             );
           })}
           <p className="text-xs text-gray-400 pt-1">{gesamtStimmen} Stimme(n) insgesamt</p>
+          {kannAendern && (
+            <button
+              onClick={() => { setAuswahl(eigeneAntwort?.ausgewaehlte_optionen ?? []); setAendern(true); }}
+              className="text-xs font-semibold underline"
+              style={{ color: COLORS.petrol }}
+            >
+              Meine Antwort ändern
+            </button>
+          )}
+          {adminBearbeitet && (
+            <div className="mt-3 p-3 rounded-md space-y-3" style={{ background: "#FBE2DA" }}>
+              <p className="text-xs font-semibold" style={{ color: COLORS.orangeDeep }}>
+                Antworten ändern (Administrator) — tippe auf die gewünschte Antwort eines Spielers.
+              </p>
+              {(zielIds.length > 0 ? zielIds : spielerListe.map((sp) => sp.id)).map((id) => {
+                const person = spielerListe.find((sp) => sp.id === id);
+                if (!person) return null;
+                const aktuelle = antworten.find((a) => a.spieler_id === id)?.ausgewaehlte_optionen ?? [];
+                const laeuft = fremdLaeuft === id;
+                return (
+                  <div key={id}>
+                    <p className="text-xs mb-1 flex items-center gap-1.5">
+                      <Avatar person={person} groesse={18} />
+                      <span className="font-medium">{person.vorname} {person.nachname}</span>
+                      {aktuelle.length === 0 && <span className="text-gray-500">· noch keine Antwort</span>}
+                      {laeuft && <Loader2 size={12} className="animate-spin" />}
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {umfrage.optionen.map((option, i) => (
+                        <button
+                          key={i}
+                          disabled={Boolean(fremdLaeuft)}
+                          onClick={() => fremdeAntwortSetzen(id, i, aktuelle)}
+                          className="text-xs px-2.5 py-1 rounded-full border"
+                          style={aktuelle.includes(i)
+                            ? { background: COLORS.orangeDeep, color: "white", borderColor: COLORS.orangeDeep }
+                            : { background: "#fff", color: COLORS.anthracite }}
+                        >
+                          {option}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+              <p className="text-[10px] text-gray-500">
+                Es geht keine E-Mail raus. Der Schreibschutz greift nach fünf Minuten ohne Änderung wieder von selbst.
+              </p>
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-2">
@@ -7236,14 +8186,21 @@ function UmfrageKarte({ umfrage, antworten, zielAnzahl, zielIds = [], profil, sp
               {option}
             </label>
           ))}
-          <button
-            onClick={() => onAbstimmen(auswahl)}
-            disabled={auswahl.length === 0}
-            className="px-4 py-2 rounded-md text-white text-sm font-semibold mt-2"
-            style={{ background: COLORS.orange, opacity: auswahl.length === 0 ? 0.5 : 1 }}
-          >
-            Abstimmen
-          </button>
+          <div className="flex items-center gap-2 mt-2">
+            <button
+              onClick={abschicken}
+              disabled={auswahl.length === 0 || abstimmenLaeuft}
+              className="px-4 py-2 rounded-md text-white text-sm font-semibold"
+              style={{ background: COLORS.orange, opacity: auswahl.length === 0 || abstimmenLaeuft ? 0.5 : 1 }}
+            >
+              {abstimmenLaeuft ? "Speichere…" : aendern ? "Änderung speichern" : "Abstimmen"}
+            </button>
+            {aendern && (
+              <button onClick={() => setAendern(false)} className="px-3 py-2 rounded-md text-sm border">
+                Abbrechen
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>
@@ -10097,6 +11054,36 @@ function paarkreuzWerte(spielerListe) {
   return paare;
 }
 
+// Die Einzelspiele aus den Spielbögen des Verbands in das Format der Liga-Partien bringen und mit den bereits
+// vorhandenen Partien zusammenführen. Eine Partie, die in beiden Quellen steht, zählt nur einmal; zwei
+// gleiche Partien (z. B. Hin- und Rückspiel mit demselben Ausgang) bleiben zwei.
+function partienMitBoegen(vorhanden, boegen) {
+  const schluessel = (heim, gast, spielerHeim, spielerGast, sieger) =>
+    [heim, gast, spielerHeim, spielerGast, sieger].map((t) => nameNormalisieren(t)).join("|");
+  const bekannt = new Map();
+  for (const p of vorhanden) {
+    if (p.art !== "einzel") continue;
+    const k = schluessel(p.heim_mannschaft, p.gast_mannschaft, p.spieler_heim, p.spieler_gast, p.sieger);
+    bekannt.set(k, (bekannt.get(k) ?? 0) + 1);
+  }
+  const ausBoegen = [];
+  const gezaehlt = new Map();
+  for (const b of boegen) {
+    for (const x of Array.isArray(b.daten?.p) ? b.daten.p : []) {
+      if (x[0] !== "E" || x[8] == null || x[9] == null || x[8] === x[9]) continue;
+      const sieger = x[8] > x[9] ? "heim" : "gast";
+      const k = schluessel(b.heim, b.gast, x[3], x[4], sieger);
+      gezaehlt.set(k, (gezaehlt.get(k) ?? 0) + 1);
+      if (gezaehlt.get(k) <= (bekannt.get(k) ?? 0)) continue; // steht schon in den vorhandenen Partien
+      ausBoegen.push({
+        art: "einzel", heim_mannschaft: b.heim, gast_mannschaft: b.gast,
+        spieler_heim: x[3], spieler_gast: x[4], sieger, spielzeit: b.spielzeit, bericht_url: `bogen:${b.id}`,
+      });
+    }
+  }
+  return [...vorhanden, ...ausBoegen];
+}
+
 function Analyse({ saison, profil }) {
   const [ladend, setLadend] = useState(true);
   const [aktualisiertLadend, setAktualisiertLadend] = useState(false);
@@ -10109,8 +11096,10 @@ function Analyse({ saison, profil }) {
   const [stand, setStand] = useState(null);
   const [einsaetze, setEinsaetze] = useState([]);
   const [partien, setPartien] = useState([]); // jede Einzel- und Doppelpartie der Liga
-  const [einsatzLadend, setEinsatzLadend] = useState(false);
   const [eigenerTeamName, setEigenerTeamName] = useState(null); // Name beim Verband, für den Abgleich der Partien
+  const [status, setStatus] = useState(null);
+  const [adressen, setAdressen] = useState([]); // Hallen, Spieltage und Ansprechpartner aus den Adresslisten des Verbands
+  const [teamSpieler, setTeamSpieler] = useState([]); // Spielerwerte aller Mannschaften der Staffel (XML-Schnittstelle)
 
   async function laden() {
     setLadend(true);
@@ -10129,11 +11118,15 @@ function Analyse({ saison, profil }) {
     setGegnerAlle(gegnerDaten ?? []);
     setStand((gegnerDaten ?? [])[0]?.aktualisiert_am ?? null);
 
-    const { data: partienDaten } = await supabase
-      .from("liga_partien")
-      .select("*")
-      .eq("saison_id", saison.id);
-    setPartien(partienDaten ?? []);
+    const [{ data: partienDaten }, { data: bogenDaten }, { data: adressDaten }, { data: spielerDaten }] = await Promise.all([
+      supabase.from("liga_partien").select("*").eq("saison_id", saison.id),
+      supabase.from("spielboegen").select("id, spielzeit, heim, gast, daten"),
+      supabase.from("verband_adressen").select("*"),
+      supabase.from("team_spieler").select("*").eq("saison_id", saison.id),
+    ]);
+    setPartien(partienMitBoegen(partienDaten ?? [], bogenDaten ?? []));
+    setAdressen(adressDaten ?? []);
+    setTeamSpieler(spielerDaten ?? []);
 
     setLadend(false);
   }
@@ -10143,18 +11136,15 @@ function Analyse({ saison, profil }) {
   async function aktualisieren() {
     setFehler(null);
     setAktualisiertLadend(true);
-    const { data, error } = await supabase.functions.invoke("fetch-gegner", { body: { saisonId: saison.id } });
+    setStatus(null);
+    const { data, error } = await supabase.functions.invoke("fetch-teamspieler", { body: { saisonId: saison.id } });
     setAktualisiertLadend(false);
     if (error || data?.error) return setFehler(await echteFehlermeldung(error, data));
-    laden();
-  }
-
-  async function einsaetzeHolen() {
-    setFehler(null);
-    setEinsatzLadend(true);
-    const { data, error } = await supabase.functions.invoke("fetch-einsaetze", { body: { saisonId: saison.id } });
-    setEinsatzLadend(false);
-    if (error || data?.error) return setFehler(await echteFehlermeldung(error, data));
+    const ergebnis = abrufStatus({ quelle: "xml" });
+    const hinweise = [];
+    if ((data?.fehlendeIds ?? []).length > 0) hinweise.push(`Noch ohne Team-ID: ${data.fehlendeIds.join(", ")} — Eintragen unter Tabelle.`);
+    for (const m of data?.mannschaften ?? []) if (m.status !== "ok") hinweise.push(`${m.team}: ${m.status}`);
+    setStatus({ ...ergebnis, text: `${ergebnis.text} · ${data?.anzahl ?? 0} Mannschaft(en)`, hinweise, ersatz: false });
     laden();
   }
 
@@ -10232,6 +11222,18 @@ function Analyse({ saison, profil }) {
 
   // Wie oft war jemand dabei, und auf welcher Position meistens?
   function einsatzBild(gegnerName) {
+    // Bevorzugt die Werte aus der XML-Schnittstelle: Einsätze je Spieler in dieser Saison
+    const xml = teamSpieler.filter((t) => mannschaftPasst(t.mannschaft, gegnerName) && (t.einsaetze ?? 0) > 0);
+    if (xml.length > 0) {
+      const liste = xml
+        .map((t) => ({
+          name: t.name,
+          einsaetze: t.einsaetze,
+          schnittPosition: /^\d+$/.test(String(t.position ?? "")) ? Number(t.position) : null,
+        }))
+        .sort((a, b) => b.einsaetze - a.einsaetze || (a.schnittPosition ?? 9) - (b.schnittPosition ?? 9));
+      return { berichte: Math.max(...xml.map((t) => t.einsaetze)), liste };
+    }
     const passend = einsaetze.filter(
       (e) => mannschaftPasst(e.mannschaft, gegnerName)
     );
@@ -10269,6 +11271,12 @@ function Analyse({ saison, profil }) {
   // Gegnerkader zum ausgewählten Spiel — Namensvergleich tolerant, die
   // Schreibweisen im Spielplan und in der Mannschaftsliste weichen leicht ab
   const gegnerKader = gegnerName ? gegnerAlle.filter((g) => mannschaftPasst(g.mannschaft, gegnerName)) : [];
+  // Halle, Spieltag und Ansprechpartner des Gegners aus der jüngsten Adressliste des Verbands
+  const adresse = gegnerName
+    ? adressen
+        .filter((a) => mannschaftPasst(a.team, gegnerName))
+        .sort((a, b) => String(b.spielzeit).localeCompare(String(a.spielzeit)))[0] ?? null
+    : null;
 
   const eigeneWerte = eigene.map((sp) => lpzZahl(sp.lpz)).filter(Boolean);
   const gegnerWerte = gegnerKader.map((sp) => lpzZahl(sp.lpz)).filter(Boolean);
@@ -10292,7 +11300,6 @@ function Analyse({ saison, profil }) {
           <SectionLabel icon={TrendingUp}>Gegneranalyse</SectionLabel>
           <span className="flex flex-wrap gap-2">
             {darfMannschaftVerwalten(profil, saison.mannschaft_id) && (
-            <>
             <button
               onClick={aktualisieren}
               disabled={aktualisiertLadend}
@@ -10301,15 +11308,6 @@ function Analyse({ saison, profil }) {
             >
               {aktualisiertLadend ? "Lädt…" : "Gegnerdaten holen"}
             </button>
-            <button
-              onClick={einsaetzeHolen}
-              disabled={einsatzLadend}
-              className="text-xs px-3 py-1.5 rounded-md font-semibold border flex-1 sm:flex-none whitespace-nowrap"
-              style={{ borderColor: COLORS.petrol, color: COLORS.petrol, opacity: einsatzLadend ? 0.6 : 1 }}
-            >
-              {einsatzLadend ? "Lädt…" : "Einsätze auswerten"}
-            </button>
-            </>
             )}
           </span>
         </div>
@@ -10339,10 +11337,26 @@ function Analyse({ saison, profil }) {
               ))}
             </select>
 
+            {adresse && (
+              <div className="p-3 rounded-md text-xs mb-3 space-y-0.5" style={{ background: COLORS.paper, color: "#555" }}>
+                <p className="font-semibold" style={{ color: COLORS.anthracite }}>Spielort und Spieltag {gegnerName}</p>
+                <p>
+                  {[adresse.halle, adresse.strasse, adresse.plz_ort].filter(Boolean).join(", ")}
+                  {adresse.zusatz ? ` (${adresse.zusatz})` : ""}
+                </p>
+                {adresse.spieltag && <p>Spieltag: {adresse.spieltag}</p>}
+                {adresse.mannschaftsfuehrer && (
+                  <p>Mannschaftsführer: {adresse.mannschaftsfuehrer}{adresse.vertretung ? ` · Vertretung: ${adresse.vertretung}` : ""}</p>
+                )}
+                <p className="text-[11px] text-gray-400">Adressliste des Verbands, {adresse.stand || adresse.spielzeit}</p>
+              </div>
+            )}
+
             {gegnerKader.length === 0 ? (
               <div className="p-3 rounded-md text-sm" style={{ background: "#FFF1D6", color: "#8A6100" }}>
-                Für <strong>{gegnerName}</strong> liegen noch keine Spielerdaten vor. Hinterlege unter
-                Mannschaften den „Mannschaften-Link der Liga" und tippe oben auf „Gegnerdaten holen".
+                Für <strong>{gegnerName}</strong> liegen noch keine Spielerdaten vor. Die Werte kommen aus der
+                XML-Schnittstelle von TischtennisLive und brauchen die Team-ID der Mannschaft: unter „Tabelle" die
+                Team-IDs der Gegner eintragen, danach hier oben auf „Gegnerdaten holen" tippen.
               </div>
             ) : (
               <>
@@ -10447,7 +11461,7 @@ function Analyse({ saison, profil }) {
                         </p>
                       ) : partien.length === 0 ? (
                         <p className="text-xs text-gray-500">
-                          Noch keine Partien eingelesen. Tippe oben auf „Einsätze auswerten“.
+                          Noch keine Spielberichte vorhanden. Unter „Ergebnisse“ lassen sich die Spielberichte (PDF) hochladen.
                         </p>
                       ) : bilanz.partien === 0 ? (
                         <p className="text-xs text-gray-500">
