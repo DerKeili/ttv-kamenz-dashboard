@@ -10068,11 +10068,16 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
     const naechsteRunde = (turnier.aktuelle_runde || 0) + 1;
 
     setAktionLadend(true);
-    const spieleNeu = paarungen.map(([a, b]) => ({ turnier_id: turnierId, runde: naechsteRunde, spieler_a_id: a.id, spieler_b_id: b.id }));
+    // Alle Zeilen müssen dieselben Felder tragen: Beim Einfügen mehrerer Zeilen setzt die Schnittstelle fehlende Felder
+    // sonst ausdrücklich auf "leer" und umgeht damit die Standardwerte der Datenbank (saetze_a/saetze_b dürfen nicht leer sein).
+    const spieleNeu = paarungen.map(([a, b]) => ({
+      turnier_id: turnierId, runde: naechsteRunde, spieler_a_id: a.id, spieler_b_id: b.id,
+      ist_freilos: false, gespielt: false, gespielt_am: null, saetze_a: 0, saetze_b: 0,
+    }));
     if (freilos) {
       // Freilos: ein Spielgewinn, aber ohne Sätze und Punkte
       spieleNeu.push({
-        turnier_id: turnierId, runde: naechsteRunde, spieler_a_id: freilos.id, ist_freilos: true,
+        turnier_id: turnierId, runde: naechsteRunde, spieler_a_id: freilos.id, spieler_b_id: null, ist_freilos: true,
         gespielt: true, gespielt_am: new Date().toISOString(), saetze_a: 0, saetze_b: 0,
       });
     }
