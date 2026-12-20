@@ -10201,6 +10201,9 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
             {turnier.status === "laufend" && (
               <button onClick={turnierAbschliessen} className="text-xs underline" style={{ color: COLORS.orangeDeep }}>Turnier abschließen</button>
             )}
+            <button onClick={() => setDruckRunde("leer")} className="text-xs flex items-center gap-1" style={{ color: COLORS.petrol }}>
+              <Printer size={12} /> Spielzettel-Vordruck (leer)
+            </button>
             {!bearbeitenForm && (
               <button onClick={bearbeitenOeffnen} className="text-xs flex items-center gap-1" style={{ color: COLORS.petrol }}>
                 <Pencil size={12} /> Turnier bearbeiten
@@ -10417,7 +10420,7 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
                   <SectionLabel icon={ShieldCheck}>{rundenBezeichnung(runde)}</SectionLabel>
                   {darfTurniereVerwalten(profil) && spiele.some((s) => s.runde === runde && !s.ist_freilos) && (
                     <button onClick={() => setDruckRunde(runde)} className="text-xs flex items-center gap-1 shrink-0" style={{ color: COLORS.petrol }}>
-                      <Printer size={13} /> Spielzettel
+                      <Printer size={13} /> Spielzettel mit Namen
                     </button>
                   )}
                 </div>
@@ -10493,9 +10496,9 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
       {druckRunde !== null && (
         <SpielzettelDruck
           titel={turnier.titel}
-          rundenName={rundenBezeichnung(druckRunde)}
+          rundenName={druckRunde === "leer" ? "" : rundenBezeichnung(druckRunde)}
           saetzeProSpiel={turnier.saetze_pro_spiel}
-          spiele={spiele.filter((sp) => sp.runde === druckRunde && !sp.ist_freilos).map((sp) => ({ id: sp.id, ...spielNamen(sp) }))}
+          spiele={druckRunde === "leer" ? null : spiele.filter((sp) => sp.runde === druckRunde && !sp.ist_freilos).map((sp) => ({ id: sp.id, ...spielNamen(sp) }))}
           onSchliessen={() => setDruckRunde(null)}
         />
       )}
@@ -10503,31 +10506,43 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
   );
 }
 
-// Spielzettel zum Ausschneiden: je Partie ein Zettel mit Feldern für die Sätze, zum Eintragen am Tisch und Abgeben beim Schiedsrichter
+/* Spielzettel: 6 Felder pro A4-Seite (2 x 3), nichts auszuschneiden. Pro Tisch ein Feld; das ganze Blatt geht am Ende
+   zum Schiedsrichter. Ohne "spiele" ist es ein leerer Vordruck, der vorab gedruckt und kopiert werden kann —
+   Namen, Runde und Ergebnis werden dann von Hand eingetragen. */
 function SpielzettelDruck({ titel, rundenName, saetzeProSpiel, spiele, onSchliessen }) {
-  const [tische, setTische] = useState(String(spiele.length));
+  const leer = !spiele;
+  const [tische, setTische] = useState("6");
+  const [blaetter, setBlaetter] = useState("2");
   const anzahlTische = Math.max(0, Math.floor(Number(tische) || 0));
+  const anzahlBlaetter = Math.min(30, Math.max(1, Math.floor(Number(blaetter) || 1)));
   const satzZeilen = Array.from({ length: saetzeProSpiel }, (_, i) => i + 1);
   const gewinnsaetze = mehrheitSaetze(saetzeProSpiel);
+
+  const felder = leer ? Array.from({ length: anzahlBlaetter * 6 }, (_, i) => ({ id: `leer-${i}` })) : spiele;
+  const seiten = [];
+  for (let i = 0; i < felder.length; i += 6) seiten.push(felder.slice(i, i + 6));
 
   const css = `
     .spielzettel-portal { position: fixed; inset: 0; z-index: 9999; background: #fff; overflow: auto; color: #000; font-family: Arial, Helvetica, sans-serif; }
     .spielzettel-steuerung { position: sticky; top: 0; z-index: 1; background: #F4F3EF; padding: 10px 14px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid #ddd; font-size: 13px; }
-    .spielzettel-raster { display: grid; grid-template-columns: 1fr 1fr; width: 190mm; margin: 10px auto 40px; }
-    .spielzettel { box-sizing: border-box; height: 64mm; padding: 2.5mm 4mm; border: 0.3mm dashed #555; break-inside: avoid; page-break-inside: avoid; font-size: 8.5pt; display: flex; flex-direction: column; overflow: hidden; }
-    .spielzettel .kopf { display: flex; justify-content: space-between; gap: 4mm; font-size: 8pt; border-bottom: 0.2mm solid #000; padding-bottom: 0.8mm; margin-bottom: 1mm; }
-    .spielzettel .namen { font-size: 8.5pt; line-height: 1.25; margin-bottom: 1mm; }
+    .spielzettel-seite { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: repeat(3, 92mm); width: 190mm; margin: 10px auto 24px; border: 0.2mm solid #999; box-sizing: border-box; }
+    .spielzettel { box-sizing: border-box; height: 92mm; padding: 3mm 4.5mm 2.5mm; border: 0.25mm solid #444; font-size: 9pt; display: flex; flex-direction: column; overflow: hidden; }
+    .spielzettel .kopf { display: flex; justify-content: space-between; gap: 4mm; font-size: 9pt; border-bottom: 0.3mm solid #000; padding-bottom: 1mm; margin-bottom: 2mm; }
+    .spielzettel .namen { font-size: 9pt; line-height: 1.2; margin-bottom: 2mm; }
+    .spielzettel .namen div { display: flex; align-items: flex-end; gap: 1.5mm; min-height: 7mm; }
+    .spielzettel .namen .linie { flex: 1; border-bottom: 0.25mm solid #000; min-height: 5.5mm; }
     .spielzettel table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-    .spielzettel th, .spielzettel td { border: 0.2mm solid #000; text-align: center; padding: 0; height: 5.3mm; font-size: 8pt; }
-    .spielzettel th { height: 4.2mm; font-weight: bold; }
-    .spielzettel .ergebnis { margin-top: 1.5mm; font-size: 8.5pt; }
-    .spielzettel .unterschrift { margin-top: auto; display: flex; gap: 4mm; font-size: 7pt; padding-top: 2mm; }
-    .spielzettel .unterschrift div { flex: 1; border-top: 0.2mm solid #000; padding-top: 0.5mm; text-align: center; }
+    .spielzettel th, .spielzettel td { border: 0.25mm solid #000; text-align: center; padding: 0; height: 7mm; font-size: 9pt; }
+    .spielzettel th { height: 5mm; font-weight: bold; }
+    .spielzettel .ergebnis { margin-top: 2.5mm; font-size: 9pt; }
+    .spielzettel .unterschrift { margin-top: auto; display: flex; gap: 5mm; font-size: 7.5pt; padding-top: 6mm; }
+    .spielzettel .unterschrift div { flex: 1; border-top: 0.25mm solid #000; padding-top: 0.5mm; text-align: center; }
     @media print {
       body > *:not(.spielzettel-portal) { display: none !important; }
       .spielzettel-portal { position: static !important; overflow: visible !important; }
       .spielzettel-steuerung { display: none !important; }
-      .spielzettel-raster { margin: 0 auto; }
+      .spielzettel-seite { margin: 0 auto; border: 0; break-after: page; page-break-after: always; }
+      .spielzettel-seite:last-child { break-after: auto; page-break-after: auto; }
       @page { size: A4 portrait; margin: 8mm; }
     }
   `;
@@ -10538,39 +10553,54 @@ function SpielzettelDruck({ titel, rundenName, saetzeProSpiel, spiele, onSchlies
       <div className="spielzettel-steuerung">
         <button onClick={() => window.print()} style={{ background: COLORS.orange, color: "#fff", border: 0, borderRadius: 6, padding: "7px 14px", fontWeight: 700 }}>Drucken</button>
         <button onClick={onSchliessen} style={{ background: "#fff", border: "1px solid #ccc", borderRadius: 6, padding: "7px 14px" }}>Schließen</button>
+        {leer && (
+          <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            Blätter
+            <input type="number" min={1} max={30} value={blaetter} onChange={(e) => setBlaetter(e.target.value)} style={{ width: 56, border: "1px solid #ccc", borderRadius: 6, padding: "5px 6px" }} />
+          </label>
+        )}
         <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
           Tische
           <input type="number" min={0} value={tische} onChange={(e) => setTische(e.target.value)} style={{ width: 56, border: "1px solid #ccc", borderRadius: 6, padding: "5px 6px" }} />
-          <span style={{ color: "#777" }}>(0 = Tischnummer von Hand eintragen)</span>
+          <span style={{ color: "#777" }}>(0 = Tischnummer von Hand)</span>
         </label>
-        <span style={{ color: "#777" }}>{spiele.length} Zettel, 8 pro A4-Seite — entlang der gestrichelten Linien ausschneiden.</span>
+        <span style={{ color: "#777" }}>
+          {leer
+            ? `Leerer Vordruck: ${anzahlBlaetter} Blatt, 6 Felder pro A4-Seite. Nichts ausschneiden — pro Tisch ein Feld, das ganze Blatt geht zum Schiedsrichter. Vorab drucken und kopieren.`
+            : `${spiele.length} Spiele auf ${seiten.length} Blatt, 6 Felder pro A4-Seite. Nichts ausschneiden.`}
+        </span>
       </div>
-      <div className="spielzettel-raster">
-        {spiele.map((sp, i) => (
-          <div key={sp.id} className="spielzettel">
-            <div className="kopf">
-              <span><b>{titel}</b> · {rundenName}</span>
-              <span>Tisch {anzahlTische > 0 ? (i % anzahlTische) + 1 : "____"}</span>
-            </div>
-            <div className="namen">
-              <div><b>A:</b> {sp.nameA}</div>
-              <div><b>B:</b> {sp.nameB}</div>
-            </div>
-            <table>
-              <thead>
-                <tr><th style={{ width: "16%" }}>Satz</th><th>A</th><th>B</th></tr>
-              </thead>
-              <tbody>
-                {satzZeilen.map((n) => (
-                  <tr key={n}><td>{n}</td><td></td><td></td></tr>
-                ))}
-              </tbody>
-            </table>
-            <div className="ergebnis">Gewonnene Sätze (bis {gewinnsaetze}): A ____ : ____ B &nbsp;&nbsp; Sieger: ____</div>
-            <div className="unterschrift"><div>Spieler A</div><div>Spieler B</div></div>
-          </div>
-        ))}
-      </div>
+      {seiten.map((seite, si) => (
+        <div key={si} className="spielzettel-seite">
+          {seite.map((sp, fi) => {
+            const nr = si * 6 + fi;
+            return (
+              <div key={sp.id} className="spielzettel">
+                <div className="kopf">
+                  <span><b>{titel}</b> · {leer ? "Runde ____" : rundenName}</span>
+                  <span>Tisch {anzahlTische > 0 ? (nr % anzahlTische) + 1 : "____"}</span>
+                </div>
+                <div className="namen">
+                  <div><b>A:</b>{leer ? <span className="linie" /> : <span>{sp.nameA}</span>}</div>
+                  <div><b>B:</b>{leer ? <span className="linie" /> : <span>{sp.nameB}</span>}</div>
+                </div>
+                <table>
+                  <thead>
+                    <tr><th style={{ width: "16%" }}>Satz</th><th>A</th><th>B</th></tr>
+                  </thead>
+                  <tbody>
+                    {satzZeilen.map((n) => (
+                      <tr key={n}><td>{n}</td><td></td><td></td></tr>
+                    ))}
+                  </tbody>
+                </table>
+                <div className="ergebnis">Gewonnene Sätze (bis {gewinnsaetze}): A ____ : ____ B &nbsp;&nbsp; Sieger: ____</div>
+                <div className="unterschrift"><div>Spieler A</div><div>Spieler B</div></div>
+              </div>
+            );
+          })}
+        </div>
+      ))}
     </div>,
     document.body
   );
