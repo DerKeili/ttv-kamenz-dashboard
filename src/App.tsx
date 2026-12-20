@@ -10511,7 +10511,7 @@ function TurnierDetail({ turnierId, profil, onZurueck }) {
    Namen, Runde und Ergebnis werden dann von Hand eingetragen. */
 function SpielzettelDruck({ titel, rundenName, saetzeProSpiel, spiele, onSchliessen }) {
   const leer = !spiele;
-  const [tische, setTische] = useState("6");
+  const [tische, setTische] = useState("0"); // 0 = Tischnummer wird von Hand eingetragen (3 oder 4 Tische, je nach Turnier)
   const [blaetter, setBlaetter] = useState("2");
   const anzahlTische = Math.max(0, Math.floor(Number(tische) || 0));
   const anzahlBlaetter = Math.min(30, Math.max(1, Math.floor(Number(blaetter) || 1)));
@@ -10562,7 +10562,7 @@ function SpielzettelDruck({ titel, rundenName, saetzeProSpiel, spiele, onSchlies
         <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
           Tische
           <input type="number" min={0} value={tische} onChange={(e) => setTische(e.target.value)} style={{ width: 56, border: "1px solid #ccc", borderRadius: 6, padding: "5px 6px" }} />
-          <span style={{ color: "#777" }}>(0 = Tischnummer von Hand)</span>
+          <span style={{ color: "#777" }}>(0 = Tischnummer von Hand; sonst werden die Nummern 1 bis n vorgedruckt)</span>
         </label>
         <span style={{ color: "#777" }}>
           {leer
